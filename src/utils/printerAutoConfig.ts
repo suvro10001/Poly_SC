@@ -6,6 +6,8 @@
  */
 
 
+import { exportHtmlStringToStyledExcel } from './excelPrintHelper';
+
 export interface PrinterConfigOptions {
   orientation?: 'portrait' | 'landscape';
   paperPreset?: 'auto' | 'pad_5.5x8.5' | 'bill_7.2x10' | 'a4' | 'letter';
@@ -144,10 +146,6 @@ export function autoConfigurePrintStyles(
   const transformCss = `translate(${offsetXmm}mm, ${offsetYmm}mm) scale(${scale})`;
 
   const effectiveMarginsMm = documentType === 'slip_pad' ? 0 : marginsMm;
-  const pageBreakBehavior =
-    documentType === 'bill' || documentType === 'challan' ? 'avoid' : 'auto';
-  const breakBehavior =
-    documentType === 'bill' || documentType === 'challan' ? 'avoid-page' : 'auto';
 
   existingStyle.textContent = `
     @page {
@@ -270,15 +268,77 @@ export function autoConfigurePrintStyles(
         color: #ffffff !important;
       }
 
+      .delivery-challan-badge,
+      .challan-badge,
+      .requisition-slip-badge,
+      .bill-title-badge {
+        background: #ffffff !important;
+        background-color: #ffffff !important;
+        color: #000000 !important;
+        border: 2px solid #000000 !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        display: inline-block !important;
+      }
+
+      .bill-clearance-spacer {
+        min-height: 6px !important;
+        height: 6px !important;
+        flex: 0 1 6px !important;
+      }
+
+      .bill-print-sheet {
+        padding-top: 0 !important;
+        margin-top: 0 !important;
+      }
+
+      .bill-print-sheet .bill-logo-spacer {
+        height: 0.5in !important;
+        min-height: 0.5in !important;
+        max-height: 0.5in !important;
+        overflow: hidden !important;
+      }
+
+      .bill-print-sheet .bill-logo-spacer img,
+      .bill-print-sheet .bill-logo-spacer svg {
+        max-height: 0.44in !important;
+        width: auto !important;
+      }
+
       .bill-paper-dimensions,
-      .print-paper-sheet,
-      .challan-print-sheet,
+      .challan-print-sheet {
+        display: block !important;
+        visibility: visible !important;
+        width: ${paperPreset === 'a4' ? '100%' : '7.2in'} !important;
+        max-width: ${paperPreset === 'a4' ? '100%' : '7.2in'} !important;
+        min-height: 0 !important;
+        max-height: ${paperPreset === 'a4' ? '285mm' : '9.85in'} !important;
+        height: auto !important;
+        margin: 0 auto !important;
+        position: relative !important;
+        top: 0 !important;
+        left: auto !important;
+        right: auto !important;
+        padding: ${paperPreset === 'a4' ? '0.16in 0.24in' : '0 0.24in 0.14in 0.24in'} !important;
+        transform: ${offsetXmm !== 0 || offsetYmm !== 0 || scale !== 1 ? transformCss : 'none'} !important;
+        box-shadow: none !important;
+        border: none !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+        page-break-after: avoid !important;
+        break-after: avoid !important;
+        page-break-before: avoid !important;
+        break-before: avoid !important;
+        overflow: hidden !important;
+      }
+
+      .print-paper-sheet:not(.bill-paper-dimensions):not(.challan-print-sheet),
       .expense-print-sheet {
         display: block !important;
         visibility: visible !important;
         width: ${paperPreset === 'a4' ? '100%' : '7.2in'} !important;
         max-width: ${paperPreset === 'a4' ? '100%' : '7.2in'} !important;
-        min-height: ${paperPreset === 'a4' ? 'auto' : '10in'} !important;
+        min-height: auto !important;
         max-height: none !important;
         height: auto !important;
         margin: 0 auto !important;
@@ -286,16 +346,12 @@ export function autoConfigurePrintStyles(
         top: 0 !important;
         left: auto !important;
         right: auto !important;
-        padding: ${paperPreset === 'a4' ? '0.28in' : '0 0.28in 0.28in 0.28in'} !important;
+        padding: ${paperPreset === 'a4' ? '0.24in' : '0 0.24in 0.24in 0.24in'} !important;
         transform: ${offsetXmm !== 0 || offsetYmm !== 0 || scale !== 1 ? transformCss : 'none'} !important;
         box-shadow: none !important;
         border: none !important;
-        page-break-before: ${pageBreakBehavior} !important;
-        page-break-after: ${pageBreakBehavior} !important;
-        page-break-inside: ${pageBreakBehavior} !important;
-        break-before: ${breakBehavior} !important;
-        break-after: ${breakBehavior} !important;
-        break-inside: ${breakBehavior} !important;
+        page-break-inside: auto !important;
+        break-inside: auto !important;
         overflow: visible !important;
       }
 
@@ -391,9 +447,13 @@ export function triggerAutoConfiguredPrint(
 }
 
 /**
- * Prints only the requested HTML document from an isolated hidden iframe.
+ * Clean isolated iframe printing utility.
+ * Exports matching Excel file and injects only the requested HTML document into an isolated hidden iframe
+ * and invokes its print dialog, ensuring zero bleeding or clutter from the main page.
  */
 export function printHtmlViaIframe(title: string, bodyHtml: string): void {
+  void exportHtmlStringToStyledExcel(title, bodyHtml).catch(() => {});
+
   const existing = document.getElementById('polycables-print-iframe');
   if (existing) {
     existing.remove();

@@ -18,12 +18,11 @@ import {
   getUserBranch,
   getUserLoginFilters,
   cleanBranchName,
-  findPartyForBill,
-  isMarketingOfficer
+  findPartyForBill
 } from '../utils/branchAccess';
 import { Printer, Search, Calendar, Building2, Users, Landmark, Wallet, DollarSign, BarChart3, Filter, FileSpreadsheet, Download, RefreshCw, ChevronDown, ChevronRight, ChevronLeft, ArrowLeft, X, Package, ArrowUpRight, TrendingUp, Coins, Receipt, Building, PieChart, Award, Plus, Trash2, Eye, Truck, Lock, CheckCircle2, ShieldCheck, Sparkles, Check, UserCheck, RotateCcw, Clock, Layers, Edit3 } from 'lucide-react';
 import { formatDateDDMMYY, parseDateToISO, getLastDateOfYearFromDate } from '../utils/dateUtils';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { YearlyClosingModal } from './YearlyClosingModal';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
@@ -34,7 +33,6 @@ import { BankLogoBadge, getBankAndAccountShortTag, resolveFullBankName, resolveF
 
 import { recordDeletedEntityId, getGlobalDeletedIds, getClientSyncId } from '../utils/deletedTracker';
 import { isSameSalesCenterForDepositMatch, matchesMrTokenExact } from '../utils/mrNumberHelper';
-import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { StandardPeriodFilterBar } from './StandardPeriodFilterBar';
 import { StandardPeriodPreset, calculatePeriodDates } from '../utils/standardPeriodHelper';
 
@@ -157,10 +155,6 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
   const visibleSalespersons = useMemo(() => {
     return filterSalespersonsForUser(salespersons, currentUser, effectiveBranches);
   }, [salespersons, currentUser, effectiveBranches]);
-  const visibleMarketingOfficers = useMemo(
-    () => visibleSalespersons.filter(isMarketingOfficer),
-    [visibleSalespersons]
-  );
 
   // 4. Strictly isolate collections for the current user and sales center
   const collections = useMemo(() => {
@@ -403,8 +397,8 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
     if (selectedPartyId) return 'All';
     const init = getUserLoginFilters(currentUser, salespersons, effectiveBranches);
     if (init.salesmanName) return init.salesmanName;
-    if (visibleMarketingOfficers.length === 1 && !isSuperAdminOrAgm(currentUser) && !hasBranchWideAccess(currentUser, salespersons, effectiveBranches)) {
-      return visibleMarketingOfficers[0].name;
+    if (visibleSalespersons.length === 1 && !isSuperAdminOrAgm(currentUser) && !hasBranchWideAccess(currentUser, salespersons, effectiveBranches)) {
+      return visibleSalespersons[0].name;
     }
     try {
       const saved = localStorage.getItem('polycables_report_marketing_person');
@@ -454,10 +448,10 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
     }
   }, [currentUser, isAdminUserRole]);
 
-  // Cascading Filter: Filter marketing officers strictly by selected Sales Center (selectedEntity)
+  // Cascading Filter: Filter salespersons strictly by selected Sales Center (selectedEntity)
   const centerFilteredSalespersons = useMemo(() => {
-    return filterSalespersonsByBranch(visibleMarketingOfficers, selectedEntity, effectiveBranches, currentUser);
-  }, [visibleMarketingOfficers, selectedEntity, effectiveBranches, currentUser]);
+    return filterSalespersonsByBranch(visibleSalespersons, selectedEntity, effectiveBranches, currentUser);
+  }, [visibleSalespersons, selectedEntity, effectiveBranches, currentUser]);
 
   // Helper to check if a party belongs to the currently selected Sales Center (selectedEntity)
   const doesPartyBelongToSelectedCenter = useCallback((p: Party, targetCenter: string): boolean => {
@@ -523,7 +517,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
     }
     if (selectedMarketingPerson && selectedMarketingPerson !== 'All') {
       const spLower = selectedMarketingPerson.trim().toLowerCase();
-      const spObj = visibleMarketingOfficers.find(
+      const spObj = salespersons.find(
         (s) => s.name.trim().toLowerCase() === spLower || (s.code && s.code.toLowerCase() === spLower)
       );
       const spCodeLower = (spObj?.code || '').toLowerCase();
@@ -539,7 +533,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
       });
     }
     return list;
-  }, [parties, selectedMarketingPerson, selectedEntity, visibleMarketingOfficers, doesPartyBelongToSelectedCenter]);
+  }, [parties, selectedMarketingPerson, selectedEntity, salespersons, doesPartyBelongToSelectedCenter]);
 
   // Auto-reset selectedMarketingPerson if not in centerFilteredSalespersons
   useEffect(() => {
@@ -2315,7 +2309,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
           !searchTerm ||
           matchesFlexibleSearch(party.name, searchTerm) ||
           matchesFlexibleSearch(ch.challanNo || '', searchTerm) ||
-          (ch.lines || []).some((l) => matchesFlexibleSearch(`${l.itemName || ''} ${l.sizeSpec || ''}`, searchTerm, `${l.itemCode || ''}`));
+          (ch.lines || []).some((l) => matchesItemSearch(l, searchTerm));
         return matchParty && matchDate && matchSearch;
       });
 
@@ -2462,7 +2456,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
 
       const hasMatchingItemBill = (storedBills || []).some(
         (b) => (b.header?.partyName || '').trim().toLowerCase() === i.party.name.trim().toLowerCase() &&
-          (b.lines || []).some((l) => matchesFlexibleSearch(`${(l as any).itemDescription || l.itemName || ''} ${(l as any).sizeSpec || ''}`, q, `${l.itemCode || ''}`))
+          (b.lines || []).some((l) => matchesItemSearch(l, q))
       );
 
       const hasMatchingTx = i.transactions.some((tx) =>
@@ -2836,10 +2830,6 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
   const handlePrint = () => {
     setShowPrintPreviewModal(true);
   };
-  useAutoPrintOnOpen(
-    showPrintPreviewModal,
-    () => window.print()
-  );
 
   // Single Selected Party for Year-End Closing
   const singleSelectedParty = useMemo(() => {
@@ -3283,7 +3273,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                     const q = itemSearchTerm.toLowerCase().trim();
                     const filteredItems = displayItemList.filter(i => {
                       if (!q) return true;
-                      return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, q, `${i.category || ''} ${i.code || ''}`);
+                      return matchesItemSearch(i, q);
                     });
 
                     if (filteredItems.length === 0) {
@@ -4457,7 +4447,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
               <div className="overflow-x-auto">
                 <table
                   style={{ fontSize: reportFontSize }}
-                  className="bank-report-table w-full text-black border-collapse border border-black font-sans"
+                  className="w-full text-black border-collapse border border-black font-sans"
                 >
                   <thead>
                     <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
@@ -4725,7 +4715,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                 </div>
               </div>
 
-              <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+              <table className="w-full text-xs text-black border-collapse border border-black">
                 <thead>
                   <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                     <th contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center w-10">SL</th>
@@ -4815,7 +4805,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center font-mono">{idx + 1}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center font-mono">{formatDateDDMMYY(item.date)}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black font-bold font-mono text-slate-900">
-                            {item.shortTag || getBankAndAccountShortTag(item.bankName, item.accountName)}
+                            {getBankAndAccountShortTag(item.bankName, item.accountName, item.shortTag)}
                           </td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black font-semibold text-slate-900">
                             {item.partyName}
@@ -4931,7 +4921,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                 </div>
               </div>
 
-              <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+              <table className="w-full text-xs text-black border-collapse border border-black">
                 <thead>
                   <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                     <th contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center w-12">SL</th>
@@ -4967,7 +4957,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                         <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center font-mono">{formatDateDDMMYY(item.date)}</td>
                         <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-slate-900 font-mono font-bold">
                           <span className="inline-flex items-center px-2 py-0.5 rounded font-mono font-black text-xs bg-slate-900 text-amber-300 border border-slate-700 shadow-2xs">
-                            {item.shortTag || getBankAndAccountShortTag(item.bankName, item.accountName)}
+                            {getBankAndAccountShortTag(item.bankName, item.accountName, item.shortTag)}
                           </span>
                         </td>
                         <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 text-right font-bold font-mono">
@@ -5016,7 +5006,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                 </div>
               </div>
 
-              <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+              <table className="w-full text-xs text-black border-collapse border border-black">
                 <thead>
                   <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                     <th contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center w-12">SL</th>
@@ -6011,7 +6001,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
 
                     {/* Main Party Breakdown Table */}
                     <div className="overflow-x-auto">
-                      <table className="bank-report-table w-full text-xs text-black border-collapse border border-black font-sans">
+                      <table className="w-full text-xs text-black border-collapse border border-black font-sans">
                         <thead>
                           <tr className="border-b border-black bg-slate-100 font-bold uppercase text-[10px]">
                             <th className="p-1.5 border-r border-black text-center w-8">SL</th>
@@ -6112,7 +6102,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                           Date: {formatDateDDMMYY(startDate)} to {formatDateDDMMYY(endDate)}
                         </div>
                       </div>
-                      <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+                      <table className="w-full text-xs text-black border-collapse border border-black">
                         <thead>
                           <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                             <th className="p-1.5 border-r border-black text-center w-12">SL</th>
@@ -6142,9 +6132,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                               <tr key={item.id + idx} className="border-b border-slate-300">
                                 <td className="p-1.5 border-r border-black text-center font-mono">{idx + 1}</td>
                                 <td className="p-1.5 border-r border-black text-center font-mono">{formatDateDDMMYY(item.date)}</td>
-                                <td className="p-1.5 border-r border-black font-bold font-mono text-xs">
-                                  {item.shortTag || getBankAndAccountShortTag(item.bankName, item.accountName)}
-                                </td>
+                                <td className="p-1.5 border-r border-black font-bold font-mono text-xs">{getBankAndAccountShortTag(item.bankName, item.accountName, item.shortTag)}</td>
                                 <td className="p-1.5 text-right font-mono font-bold">{formatAmount(item.amount)}</td>
                               </tr>
                             ))
@@ -6172,7 +6160,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                           Cash Received
                         </div>
                       </div>
-                      <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+                      <table className="w-full text-xs text-black border-collapse border border-black">
                         <thead>
                           <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                             <th className="p-1.5 border-r border-black text-center w-12">SL</th>
@@ -6242,7 +6230,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                 {/* 3. PARTY BANK DETAILS PREVIEW TABLE */}
                 {activeReportTab === 'party_bank_details' && (
                   <div>
-                    <table className="bank-report-table w-full text-xs text-black border-collapse border border-black">
+                    <table className="w-full text-xs text-black border-collapse border border-black">
                       <thead>
                         <tr className="border-b border-black bg-slate-50 font-bold uppercase text-[11px]">
                           <th className="p-1.5 border-r border-black text-center w-10">SL</th>
@@ -6264,7 +6252,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                               <tr key={item.id + idx} className="border-b border-slate-300">
                                 <td className="p-1.5 border-r border-black text-center font-mono">{idx + 1}</td>
                                 <td className="p-1.5 border-r border-black text-center font-mono">{formatDateDDMMYY(item.date)}</td>
-                                <td className="p-1.5 border-r border-black font-bold font-mono">{item.shortTag || getBankAndAccountShortTag(item.bankName, item.accountName)}</td>
+                                <td className="p-1.5 border-r border-black font-bold font-mono">{getBankAndAccountShortTag(item.bankName, item.accountName, item.shortTag)}</td>
                                 <td className="p-1.5 border-r border-black font-semibold">{item.partyName}</td>
                                 <td className="p-1.5 border-r border-black">{item.address}</td>
                                 <td className="p-1.5 text-right font-bold font-mono">{formatAmount(item.amount)}</td>

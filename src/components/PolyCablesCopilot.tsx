@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { StoredBill, Party, Item, CollectionMR, BankDeposit, Requisition, DeliveryChallan, FactoryImportChallan, AuthUser } from '../types';
 import { getGlobalDeletedIds, recordDeletedEntityIds } from '../utils/deletedTracker';
-import { db, deleteDoc, doc } from '../firebase';
+import { db } from '../firebase';
+import { deleteDoc, doc } from 'firebase/firestore';
 import { isSuvroAdmin } from '../utils/branchAccess';
 
 interface PolyCablesCopilotProps {

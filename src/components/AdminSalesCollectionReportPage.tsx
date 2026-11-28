@@ -56,7 +56,6 @@ import {
   getAllAdmins,
   getUserBranch,
   isUnwantedSalesCenter,
-  isMarketingOfficer,
   AdminClusterInfo
 } from '../utils/branchAccess';
 import { sortItemsCategorySerialWise } from '../utils/searchHelper';
@@ -292,7 +291,24 @@ export const AdminSalesCollectionReportPage: React.FC<AdminSalesCollectionReport
   // Filter Salespersons based on selected Admin and selected Branch
   // Rule: Do NOT show Admin names in Marketing Officer lists/tab. All Admin names show in Admin-Wise Statement tab.
   const branchFilteredSalespersons = useMemo(() => {
-    let pool = localSalespersons.filter(isMarketingOfficer);
+    let pool = localSalespersons.filter((sp) => {
+      const roleLower = (sp.role || '').toLowerCase();
+      const nameLower = (sp.name || '').toLowerCase();
+      const usernameLower = (sp.username || '').toLowerCase();
+      const codeLower = (sp.code || '').toLowerCase();
+      const isAdminUser = Boolean(
+        sp.isSuperAdmin ||
+        roleLower.includes('admin') ||
+        roleLower === 'agm' ||
+        usernameLower.includes('admin') ||
+        nameLower.includes('admin') ||
+        codeLower === '111' ||
+        codeLower === 'suvroadmin' ||
+        codeLower.includes('adm-') ||
+        (Array.isArray(sp.assignedBranchIds) && sp.assignedBranchIds.length > 0)
+      );
+      return !isAdminUser;
+    });
 
     if (!isSuperAdmin && !isAccountsAdminUser) {
       pool = filterSalespersonsByBranch(pool, 'ALL', allowedUserBranches, currentUser);
@@ -1081,7 +1097,7 @@ export const AdminSalesCollectionReportPage: React.FC<AdminSalesCollectionReport
 
       // Marketing personnel stationed under this admin's sales centers
       const clusterOfficers = localSalespersons.filter((sp) => {
-        if (!isMarketingOfficer(sp)) return false;
+        if (sp.role?.toLowerCase() === 'admin' || sp.isSuperAdmin) return false;
         const spBId = (sp.branchId || '').toLowerCase().trim();
         const spClean = cleanBranchName(sp.branchName || '').toLowerCase().trim();
         const spCode = (sp.code || '').trim();
@@ -2706,7 +2722,7 @@ export const AdminSalesCollectionReportPage: React.FC<AdminSalesCollectionReport
           >
             <Crown className={`w-3.5 h-3.5 ${activeTab === 'admin_wise' ? 'text-slate-950' : 'text-amber-300'}`} />
             <span>Admin-Wise Sales &amp; Collection ({adminClusterPerformanceList.length})</span>
-            <span className={`text-[9px] px-1.5 py-0.2 rounded font-black uppercase tracking-wider ${activeTab === 'admin_wise' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/20 text-amber-200'}`}>By Admin</span>
+            <span className={`text-[9px] px-1.5 py-0.2 rounded font-black uppercase tracking-wider ${activeTab === 'admin_wise' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/20 text-amber-200'}`}>Super Admin</span>
           </button>
         )}
 
@@ -2746,7 +2762,7 @@ export const AdminSalesCollectionReportPage: React.FC<AdminSalesCollectionReport
           }`}
         >
           <Layers className={`w-3.5 h-3.5 ${activeTab === 'party_wise' ? 'text-slate-950' : 'text-emerald-300'}`} />
-          <span>By Party ({partyWiseList.length})</span>
+          <span>Party-Wise Summary ({partyWiseList.length})</span>
         </button>
 
         <button

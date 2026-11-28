@@ -34,10 +34,11 @@ import {
   withHeadOfficeForAdmin,
   DEFAULT_HEAD_OFFICE_BRANCH
 } from '../utils/salesCenterHelper';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { parseDocumentWithAI } from '../utils/aiDocumentImport';
 import { matchImportedItemWithStored } from '../utils/itemMatcher';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
 import { QuickAddItemModal } from './QuickAddItemModal';
 import { AddPartyModal } from './AddPartyModal';
@@ -305,7 +306,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   const itemInputRefs = useRef<{ [index: number]: HTMLInputElement | null }>({});
   const qtyInputRefs = useRef<{ [index: number]: HTMLInputElement | null }>({});
   const unitInputRefs = useRef<{ [index: number]: HTMLSelectElement | null }>({});
-  const addLineButtonRef = useRef<HTMLButtonElement>(null);
   const discountPercentInputRef = useRef<HTMLInputElement>(null);
   const discountAmountInputRef = useRef<HTMLInputElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -688,13 +688,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     const q = itemSearchText.trim();
     const matched = !q
       ? sortedCatalogItems
-      : sortedCatalogItems.filter((it) =>
-          matchesFlexibleSearch(
-            `${it.name} ${it.sizeSpec || ''} ${it.category || ''} ${it.brand || ''}`,
-            q,
-            `${it.code || ''} ${it.unit || ''}`
-          )
-        );
+      : sortedCatalogItems.filter((it) => matchesItemSearch(it, q));
     return groupItemsByCategoryOrder(matched, categoryOrder);
   }, [sortedCatalogItems, itemSearchText, categoryOrder]);
 
@@ -776,25 +770,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
   // Handle party selection
   const handleSelectParty = (p: Party) => {
-    const partyBranch =
-      allowedBranches.find(
-        (branch) =>
-          branch.id === header.branchId &&
-          partyMatchesBranch(p, branch.id, allowedBranches, salespersons)
-      ) ||
-      allowedBranches.find((branch) =>
-        partyMatchesBranch(p, branch.id, allowedBranches, salespersons)
-      );
+    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || header.address || '');
     setHeader((prev) => ({
       ...prev,
-      partyName: p.name,
-      address: p.address || prev.address || '',
+      partyName: sanitized.partyName,
+      address: sanitized.address,
       phone: p.phone || prev.phone || '',
       salesmanCode: p.salesmanCode || prev.salesmanCode || '',
-      salespersonName: p.salespersonName || prev.salespersonName || '',
-      ...(partyBranch
-        ? { branchId: partyBranch.id, branchName: partyBranch.name }
-        : {})
+      salespersonName: p.salespersonName || prev.salespersonName || ''
     }));
     setPartySearchOpen(false);
     setPartySearchText('');
@@ -828,15 +811,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     return lines.length;
   };
 
-  // Advance to the next existing row, or focus the explicit add-row button.
+  // Auto-advance focus to next row's Name Of Items (appending a row when on the last row)
   const advanceToNextBillRow = (idx: number) => {
     const nextIdx = idx + 1;
     const isLastRow = idx >= lines.length - 1;
+    if (isLastRow) {
+      handleAddLine();
+    }
     setTimeout(() => {
-      if (isLastRow) {
-        addLineButtonRef.current?.focus();
-        return;
-      }
       const nextInput = itemInputRefs.current[nextIdx];
       if (nextInput) {
         nextInput.focus();
@@ -1041,10 +1023,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
   // Save Bill Action
   const handleSaveAndToast = () => {
-    const billLines = lines.filter((line) =>
-      Boolean((line.itemDescription || line.itemName || '').trim()) || (Number(line.coilQty) || 0) > 0
-    );
-    if (billLines.length === 0) {
+    if (lines.every((l) => !l.itemDescription && (Number(l.coilQty) || 0) <= 0)) {
       showToast('Please add at least one valid item before saving.', 'error');
       return;
     }
@@ -1064,7 +1043,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         discountAmount: discountAmount,
         discountPercent: discountPercent
       },
-      lines: billLines.map((l) => ({
+      lines: lines.map((l) => ({
         ...l,
         itemDescription: (l.itemDescription || l.itemName || '').trim(),
         itemName: (l.itemDescription || l.itemName || '').trim(),
@@ -1275,10 +1254,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
       );
 
       setLines(importedLines);
+      const sanitizedImportedParty = sanitizeBillPartyAndAddress(
+        matchedParty?.name || rawParty || header.partyName,
+        String(parsed.address || '').trim() || matchedParty?.address || header.address
+      );
       const updatedHeader: BillHeader = {
         ...header,
-        partyName: matchedParty?.name || rawParty || header.partyName,
-        address: String(parsed.address || '').trim() || matchedParty?.address || header.address,
+        partyName: sanitizedImportedParty.partyName,
+        address: sanitizedImportedParty.address,
         phone: String(parsed.phone || '').trim() || matchedParty?.phone || header.phone,
         billNo: String(parsed.billNo || '').trim() || header.billNo,
         date: parsedDateFormatted || header.date,
@@ -1435,12 +1418,12 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
       </div>
 
       {/* 7.2" x 10" WHITE SHEET PAD */}
-      <div className="bill-paper-dimensions max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-[10in] print:pt-0 print:px-[0.28in] print:pb-[0.28in]">
+      <div className="bill-paper-dimensions bill-print-sheet max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-0 print:max-h-[9.85in] print:overflow-hidden print:pt-0 print:px-[0.24in] print:pb-[0.14in]">
         {/* HEADER SECTION: Top 1.5" strictly reserved for Company Logo */}
         <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
           <div
             style={{ height: '1.5in', minHeight: '1.5in' }}
-            className={`flex items-center justify-center ${
+            className={`bill-logo-spacer flex items-center justify-center ${
               padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
             }`}
           >
@@ -1479,7 +1462,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
           {padHeaderMode === 'plain' && (
             <div className="pt-1 pb-2 text-center border-b-2 border-black mb-2">
-              <span className="inline-block px-3 py-0.5 bg-black text-white text-xs font-black uppercase tracking-wider rounded">
+              <span className="inline-block px-3 py-0.5 bg-white text-black border-2 border-black text-xs font-black uppercase tracking-wider rounded bill-title-badge">
                 {header.isOfficeBill ? 'Office Bill' : 'Invoice / Bill'}
               </span>
             </div>
@@ -1509,6 +1492,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                       if (!editingBillId && !(header.partyName || '').trim()) {
                         setPartySearchOpen(true);
                       }
+                    }}
+                    onBlur={() => {
+                      setHeader((prev) => {
+                        const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
+                        if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
+                          return prev;
+                        }
+                        return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
+                      });
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowDown') {
@@ -1624,6 +1616,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                   type="text"
                   value={header.address || ''}
                   onChange={(e) => setHeader((prev) => ({ ...prev, address: e.target.value }))}
+                  onBlur={() => {
+                    setHeader((prev) => {
+                      const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
+                      if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
+                        return prev;
+                      }
+                      return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
+                    });
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -2299,7 +2300,17 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            advanceToNextBillRow(idx);
+                            // "next unit, unit to again select item, item to colour input form, form to quantity or quantity, it's continious"
+                            if (idx === lines.length - 1) {
+                              handleAddLine();
+                              setTimeout(() => {
+                                itemInputRefs.current[idx + 1]?.focus();
+                                itemInputRefs.current[idx + 1]?.select();
+                              }, 60);
+                            } else {
+                              itemInputRefs.current[idx + 1]?.focus();
+                              itemInputRefs.current[idx + 1]?.select();
+                            }
                           }
                         }}
                         className="bg-transparent text-center focus:outline-none cursor-pointer font-bold text-xs"
@@ -2335,6 +2346,19 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                 );
               })}
 
+              {/* Pad Empty Filler Lines */}
+              {Array.from({ length: Math.max(0, 5 - lines.length) }).map((_, padIdx) => (
+                <tr key={`filler-${padIdx}`} className="h-8 divide-x-2 divide-black">
+                  <td className="text-center font-mono text-slate-300">
+                    {String(lines.length + padIdx + 1).padStart(2, '0')}.
+                  </td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                </tr>
+              ))}
             </tbody>
 
             {/* SUMMARY ROWS */}
@@ -2435,14 +2459,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
           <button
             type="button"
             onClick={handleAddLine}
-            ref={addLineButtonRef}
             className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border border-slate-300 flex items-center gap-1 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Item Row</span>
           </button>
           <span className="text-[11px] text-slate-500 font-medium">
-            Use Add Item Row to add the next item.
+            Continuous Entry: Press Enter on Unit to auto-add and jump to next item!
           </span>
         </div>
 
@@ -2453,7 +2476,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
         {/* DYNAMIC SIGNATURE SPACER: Min 5 lines normally, 3 lines when many items */}
         <div
-          className={`w-full flex-none ${
+          className={`bill-clearance-spacer w-full flex-none ${
             lines.filter((l) => (l.itemDescription || '').trim() || (l.coilQty || 0) > 0).length >= 10
               ? 'min-h-[42px] h-[42px]'
               : 'min-h-[75px] h-[75px]'
@@ -3111,7 +3134,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
           company={company}
           branches={allowedBranches}
           initialDocumentType={printDocType}
-          autoPrintOnOpen
           bill={{
             header: {
               ...header,
@@ -3119,9 +3141,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
               orderDate: orderDateStr,
               challanDate: challanDateStr
             },
-            lines: lines.filter((line) =>
-              Boolean((line.itemDescription || line.itemName || '').trim()) || (Number(line.coilQty) || 0) > 0
-            ),
+            lines,
             company,
             subtotal,
             grandTotal,
@@ -3139,6 +3159,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         <AddPartyModal
           isOpen={addPartyModalOpen}
           onClose={() => setAddPartyModalOpen(false)}
+          parties={parties}
+          onDuplicateSkipped={(info) =>
+            showToast(
+              `Skipped duplicate party "${info.party.name}" (${info.marketingPersonLabel}) — already exists.`,
+              'error'
+            )
+          }
           onSave={(newParty) => {
             onAddParty?.(newParty);
             handleSelectParty(newParty);

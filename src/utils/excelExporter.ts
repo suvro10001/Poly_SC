@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { BillHeader, BillLineItem, CompanyDetails, Item } from '../types';
 import { convertToTakaWords } from './numberToWords';
+import { sanitizeBillPartyAndAddress } from './partyDeduplication';
 
 export function exportBillToExcel(
   company: CompanyDetails,
@@ -8,6 +9,10 @@ export function exportBillToExcel(
   lines: BillLineItem[],
   itemsList: Item[]
 ) {
+  const { partyName: cleanPartyName, address: cleanAddress } = sanitizeBillPartyAndAddress(
+    header.partyName,
+    header.address
+  );
   // Calculate total
   const grandTotal = lines.reduce((sum, line) => sum + (line.amount || 0), 0);
   const inWordsText = convertToTakaWords(grandTotal);
@@ -19,8 +24,8 @@ export function exportBillToExcel(
     [`Mob: ${company.phone}`],
     [`E-mail: ${company.email}`],
     [''],
-    ['Party Name:', header.partyName, '', 'Order Number :', header.orderNumber, 'Date:', header.date],
-    ['Address :', header.address, '', 'Bill No :', header.billNo, 'Date:', header.date],
+    ['Party Name:', cleanPartyName, '', 'Order Number :', header.orderNumber, 'Date:', header.date],
+    ['Address :', cleanAddress, '', 'Bill No :', header.billNo, 'Date:', header.date],
     ['', '', '', 'Challan No. :', header.challanNo, 'Date:', header.date],
     ['', '', '', 'Ref. No. :', header.refNo],
     ['', '', '', 'Salesman Code :', header.salesmanCode],

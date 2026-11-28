@@ -11,11 +11,11 @@ import {
   RequisitionStage
 } from '../types';
 import { extractBillNoFromReqNo, extractReqLineColors } from './RequisitionPage';
-import { cleanBranchName, isStrictSuperAdmin, isAnyAdmin, isMarketingOfficer, isAdminMarketingLabel } from '../utils/branchAccess';
+import { cleanBranchName, isStrictSuperAdmin, isAnyAdmin } from '../utils/branchAccess';
 import { getTodayISO, formatDateDDMMYY } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { isColorApplicableCable } from '../utils/categoryHelper';
-import { matchesFlexibleSearch } from '../utils/searchHelper';
+import { matchesItemSearch } from '../utils/searchHelper';
 import {
   Factory,
   PackageCheck,
@@ -68,9 +68,6 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
   onNavigateToStoredBills,
   onBack
 }) => {
-  const marketingPersonLabel = (name?: string | null) =>
-    name && !isAdminMarketingLabel(name, salespersons) ? name : 'Marketing Officer';
-
   const [localSubTab, setLocalSubTab] = useState<'approved_history' | 'delivered'>('approved_history');
   const activeSubTab = propSubTab || localSubTab;
   const setActiveSubTab = propSetSubTab || setLocalSubTab;
@@ -172,7 +169,7 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
         const matchBranch = (req.branchName || '').toLowerCase().includes(q);
         const matchPerson = (req.marketingPersonName || '').toLowerCase().includes(q);
         const matchItems = (req.lines || []).some((l) =>
-          matchesFlexibleSearch(`${l.itemName || ''} ${l.description || ''}`, searchQuery, `${l.itemCode || ''}`)
+          matchesItemSearch(l, searchQuery)
         );
         return matchReqNo || matchParty || matchBranch || matchPerson || matchItems;
       }
@@ -199,7 +196,8 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
           const matchParty = (req.partyName || '').toLowerCase().includes(q);
           const matchBranch = (req.branchName || '').toLowerCase().includes(q);
           const matchBills = (req.deliveredBillNumbers || []).some((b) => b.toLowerCase().includes(q));
-          return matchReqNo || matchParty || matchBranch || matchBills;
+          const matchItems = (req.lines || []).some((l) => matchesItemSearch(l, searchQuery));
+          return matchReqNo || matchParty || matchBranch || matchBills || matchItems;
         }
         return true;
       });
@@ -300,13 +298,12 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
     // Salesperson info
     const spMatch = salespersons.find(
       (s) =>
-        isMarketingOfficer(s) &&
-        (s.code === deliveringReq.marketingPersonName ||
-          (s.name && s.name.toLowerCase().includes((deliveringReq.marketingPersonName || '').toLowerCase())) ||
-          (deliveringReq.marketingPersonName && deliveringReq.marketingPersonName.toLowerCase().includes((s.name || '').toLowerCase())))
+        s.code === deliveringReq.marketingPersonName ||
+        (s.name && s.name.toLowerCase().includes((deliveringReq.marketingPersonName || '').toLowerCase())) ||
+        (deliveringReq.marketingPersonName && deliveringReq.marketingPersonName.toLowerCase().includes((s.name || '').toLowerCase()))
     );
     const spCode = spMatch?.code || '134';
-    const spName = spMatch?.name || 'Subrata Sutradhar';
+    const spName = spMatch?.name || deliveringReq.marketingPersonName || 'Subrata Sutradhar';
 
     // Calculate Bill Amounts
     const subtotal = linesToDeliver.reduce((sum, l) => sum + l.amount, 0);
@@ -632,7 +629,7 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
                     <span className="text-slate-400 text-xs">•</span>
                     <span className="text-emerald-300 font-semibold text-xs flex items-center gap-1">
                       <User className="w-3 h-3" />
-                      {marketingPersonLabel(req.marketingPersonName)}
+                      {req.marketingPersonName || 'Marketing Officer'}
                     </span>
                   </div>
 
@@ -802,7 +799,7 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
                     <span className="text-slate-400 text-xs">•</span>
                     <span className="text-amber-300 font-semibold text-xs flex items-center gap-1">
                       <User className="w-3 h-3" />
-                      {marketingPersonLabel(req.marketingPersonName)}
+                      {req.marketingPersonName || 'Marketing Officer'}
                     </span>
                   </div>
 

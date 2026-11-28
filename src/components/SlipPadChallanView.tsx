@@ -3,7 +3,7 @@ import { DeliveryChallan, CompanyDetails, Party, Item, Salesperson, ChallanLineI
 import { formatDateDDMMYY } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { getUserBranch } from '../utils/branchAccess';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import {
   Printer,
@@ -1119,8 +1119,11 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
 
                   {/* Top Metadata Field English Labels & Dotted Guides */}
                   <div className="relative w-full px-4 pt-2 text-slate-900 text-xs font-medium">
-                    {/* Top Row: Date: (Right) */}
-                    <div className="flex justify-end items-center h-6">
+                    {/* Top Row: Delivery Challan Title (Left) & Date: (Right) */}
+                    <div className="flex justify-between items-center h-6">
+                      <span className="inline-block bg-white text-black border border-black px-2.5 py-0.5 rounded text-[10px] font-black tracking-widest uppercase preprinted-static-label delivery-challan-badge">
+                        DELIVERY CHALLAN
+                      </span>
                       <div className="flex items-center space-x-1">
                         <span className="font-bold text-slate-900 text-xs whitespace-nowrap preprinted-static-label">Date:</span>
                         <span className="inline-block w-28 border-b border-dotted border-slate-600"></span>
@@ -1571,8 +1574,7 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
             const matchedRawItems = items.filter((i) => {
               if (i.isActive === false) return false;
               if (!queryDesc) return true;
-              const fullText = `${i.name} ${i.category || ''} ${i.sizeSpec || ''} ${i.brand || ''}`.trim();
-              return matchesFlexibleSearch(fullText, queryDesc, i.code || '');
+              return matchesItemSearch(i, queryDesc);
             });
             const orderedMatched = groupItemsByCategoryOrder(matchedRawItems, categoryOrder).orderedItems.slice(0, 80);
             const groupedFilteredItems = groupItemsByCategoryOrder(orderedMatched, categoryOrder);

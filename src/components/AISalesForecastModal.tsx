@@ -43,8 +43,7 @@ import {
 } from 'lucide-react';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
 import { parseDateToISO, formatDateDDMMYY } from '../utils/dateUtils';
-import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
-import { sortItemsCategorySerialWise, matchesFlexibleSearch, getCategorySerialRank } from '../utils/searchHelper';
+import { sortItemsCategorySerialWise, matchesItemSearch, getCategorySerialRank } from '../utils/searchHelper';
 import { getAllCategories, isColorApplicableCable } from '../utils/categoryHelper';
 import {
   ResponsiveContainer,
@@ -737,10 +736,7 @@ export const AISalesForecastModal: React.FC<AISalesForecastModalProps> = ({
         return false;
       }
       if (!searchItem.trim()) return true;
-      return (
-        matchesFlexibleSearch(rec.item.name, searchItem, `${rec.item.category || ''}`) ||
-        rec.item.name.toLowerCase().includes(searchItem.toLowerCase())
-      );
+      return matchesItemSearch(rec.item, searchItem);
     });
   }, [
     masterOrderedItems,
@@ -1050,10 +1046,6 @@ export const AISalesForecastModal: React.FC<AISalesForecastModalProps> = ({
   const handlePrint = () => {
     setShowPrintPreviewModal(true);
   };
-  useAutoPrintOnOpen(
-    showPrintPreviewModal,
-    () => window.print()
-  );
 
   if (!isOpen) return null;
 

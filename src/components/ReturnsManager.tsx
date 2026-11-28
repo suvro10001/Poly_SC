@@ -29,14 +29,13 @@ import { formatDateDDMMYY, parseDateToISO, getTodayISO, getTodayDDMMYY } from '.
 import { convertToTakaWords } from '../utils/numberToWords';
 import { formatDisplayUnit, getItemLiveStock } from '../utils/stockHelper';
 import { triggerAutoConfiguredPrint } from '../utils/printerAutoConfig';
-import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { QuickAddItemModal } from './QuickAddItemModal';
 import { ColorQuantityModal, ColorBreakdownData } from './ColorQuantityModal';
 import { PolyCablesBanner } from './PolyCablesBanner';
 import { PrinterAutoConfigModal } from './PrinterAutoConfigModal';
 import { MnemonicLabel } from './MnemonicLabel';
 import { ColorExchangeManager } from './ColorExchangeManager';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { checkCanTakeEntry } from '../utils/cloudConnection';
 import { recordDeletedEntityId, getGlobalDeletedIds } from '../utils/deletedTracker';
@@ -436,10 +435,6 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
   const [printZoom, setPrintZoom] = useState<'80%' | '100%' | '115%'>('100%');
   const [printFormat, setPrintFormat] = useState<'pad' | 'slip_pad'>('pad');
   const [showPrinterConfigModal, setShowPrinterConfigModal] = useState(false);
-  useAutoPrintOnOpen(
-    showPrintModal && Boolean(printPreviewReturn),
-    () => triggerAutoConfiguredPrint(printFormat === 'slip_pad' ? 'slip_pad' : 'bill')
-  );
 
   const activeReturnBranch = useMemo(() => {
     const targetBranchId = printPreviewReturn?.branchId;
@@ -594,7 +589,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
       const q = searchDocQuery.trim();
       result = result.filter((item) => {
         const extraText = `${item.docNo} ${item.partyName} ${item.docDate} ${formatDateDDMMYY(item.docDate)} ${item.salesmanCode || ''} ${item.salespersonName || ''}`;
-        return matchesFlexibleSearch(`${item.itemName} ${item.sizeSpec || ''}`, q, extraText);
+        return matchesItemSearch(item, q, extraText);
       });
     }
 
@@ -719,7 +714,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
     return items
       .filter((i) => {
         if (i.isActive === false) return false;
-        return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, activeLineQuery, `${i.category || ''} ${i.code || ''}`);
+        return matchesItemSearch(i, activeLineQuery);
       })
       .slice(0, 50);
   }, [items, activeItemDropdownIdx, activeLineQuery]);
@@ -1471,7 +1466,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
       if (historyTypeFilter !== 'all' && r.returnType !== historyTypeFilter) return false;
       if (!historySearch.trim()) return true;
       const term = historySearch.toLowerCase().trim();
-      const matchItems = (r.lines || []).some((l) => matchesFlexibleSearch(l.itemName || '', term));
+      const matchItems = (r.lines || []).some((l) => matchesItemSearch(l, term));
       return (
         r.returnNo.toLowerCase().includes(term) ||
         (r.partyName && r.partyName.toLowerCase().includes(term)) ||
@@ -2066,7 +2061,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                     const rawFilteredItems = items.filter((i) => {
                       if (i.isActive === false) return false;
                       if (!rawQuery) return true;
-                      return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, rawQuery, `${i.category || ''} ${i.code || ''}`);
+                      return matchesItemSearch(i, rawQuery);
                     });
                     const groupedFilteredItems = groupItemsByCategoryOrder(rawFilteredItems, categoryOrder);
                     const filteredItems = groupedFilteredItems.orderedItems;

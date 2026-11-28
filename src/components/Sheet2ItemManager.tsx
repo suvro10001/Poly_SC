@@ -58,7 +58,7 @@ import { ItemPricePrintPreviewModal } from './ItemPricePrintPreviewModal';
 import { CategoryListPrintPreviewModal } from './CategoryListPrintPreviewModal';
 import { getPriceListSnapshots, normalizePriceSnapshots, savePriceListSnapshots, buildDeterministicItemId, syncActiveSnapshotWithCatalogItems, reconcileCatalogItemsWithActiveSnapshot } from '../utils/priceCircularHelper';
 import { StockColorBreakdownModal } from './StockColorBreakdownModal';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories, getCategoryNumbers, getCategoryNumber, updateCategoryNumberAndName, saveCustomCategory, saveCategoryOrder, moveCategoryUp, moveCategoryDown, deleteCategory, categorizeCableItem } from '../utils/categoryHelper';
 import { getItemOpeningStock, getItemFactoryImportQty, getItemTotalSales, getItemLiveStock, generateSpecialItemDisplayName, calculateSpecialItemRate, syncSpecialItemRatesWithBaseItems, resolveBaseItemForSpecialItem, formatItemNameWithCategoryIfDuplicate, getItemDisplayName, isItemActiveInBranch, getItemCoilMeters, getItemStockReturns, isItemNameMatch } from '../utils/stockHelper';
 import { isSuperAdminOrAgm, isStrictSuperAdmin, isAnyAdmin, getUserBranch, getAdminBranches, isInCharge, isAccountsOrStaff } from '../utils/branchAccess';
@@ -1612,9 +1612,11 @@ export const Sheet2ItemManager: React.FC<Sheet2ItemManagerProps> = ({
       const sCatRaw = String(snapIt.category || '').trim();
       const sCat = sCatRaw.toLowerCase();
 
+      const candidateById = sId ? stdById.get(sId) : undefined;
+      const candidateByNameCat = sName && sCat ? stdByNameCat.get(`${sName}::${sCat}`) : undefined;
       let matched =
-        (sId ? stdById.get(sId) : undefined) ||
-        (sName && sCat ? stdByNameCat.get(`${sName}::${sCat}`) : undefined);
+        (candidateById && !seenIds.has(candidateById.id) ? candidateById : undefined) ||
+        (candidateByNameCat && !seenIds.has(candidateByNameCat.id) ? candidateByNameCat : undefined);
 
       if (!matched && sCode) {
         const candidates = stdByCode.get(sCode) || [];
@@ -1628,8 +1630,15 @@ export const Sheet2ItemManager: React.FC<Sheet2ItemManagerProps> = ({
       }
 
       if (matched) {
-        if (seenIds.has(matched.id)) return;
-        seenIds.add(matched.id);
+        let uniqueMatchedId = matched.id;
+        if (seenIds.has(uniqueMatchedId)) {
+          let seq = idx + 1;
+          while (seenIds.has(`${uniqueMatchedId}-${seq}`)) {
+            seq++;
+          }
+          uniqueMatchedId = `${uniqueMatchedId}-${seq}`;
+        }
+        seenIds.add(uniqueMatchedId);
         const resolvedSerial =
           matched.serial !== undefined && matched.serial !== null && matched.serial !== ''
             ? matched.serial
@@ -1640,6 +1649,7 @@ export const Sheet2ItemManager: React.FC<Sheet2ItemManagerProps> = ({
             : matched.category;
         circularResolvedItems.push({
           ...matched,
+          id: uniqueMatchedId,
           isActive: true,
           category: resolvedCat || categorizeCableItem(matched.name || snapName, matched.sizeSpec || snapIt.sizeSpec) || 'Single Core Wires',
           serial: resolvedSerial,
@@ -1648,8 +1658,15 @@ export const Sheet2ItemManager: React.FC<Sheet2ItemManagerProps> = ({
           effectiveDate: effDate || matched.effectiveDate
         });
       } else {
-        const fallbackId = sId || buildDeterministicItemId(snapIt.code, snapName, sCatRaw);
-        if (seenIds.has(fallbackId)) return;
+        const baseFallbackId = sId || buildDeterministicItemId(snapIt.code, snapName, sCatRaw);
+        let fallbackId = baseFallbackId;
+        if (seenIds.has(fallbackId)) {
+          let seq = idx + 1;
+          while (seenIds.has(`${baseFallbackId}-${seq}`)) {
+            seq++;
+          }
+          fallbackId = `${baseFallbackId}-${seq}`;
+        }
         seenIds.add(fallbackId);
         const resolvedSerial = snapIt.serial ?? idx + 1;
         const resolvedCat =
@@ -1732,8 +1749,7 @@ export const Sheet2ItemManager: React.FC<Sheet2ItemManagerProps> = ({
       }
 
       if (!search.trim()) return true;
-      const targetStr = `${i.name} ${i.code || ''} ${i.sizeSpec || ''} ${i.category || ''} ${i.unit || ''} ${(i as any).remarks || ''}`;
-      return matchesFlexibleSearch(targetStr, search);
+      return matchesItemSearch(i, search);
     });
     if (search.trim()) {
       return groupItemsByCategoryOrder(matched, categoriesList).orderedItems;

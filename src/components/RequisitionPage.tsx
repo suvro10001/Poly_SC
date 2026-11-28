@@ -65,7 +65,8 @@ import {
 } from 'lucide-react';
 import { formatDateDDMMYY, getTodayISO, getTodayDDMMYY, parseDateToISO } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import {
   generateRequisitionExcelBase64,
   downloadRequisitionExcel,
@@ -84,10 +85,7 @@ import {
   isAccountsAdmin,
   isAnyAdmin,
   filterBranchesForUser,
-  filterSalespersonsByBranch,
-  partyMatchesBranch,
-  isMarketingOfficer,
-  isAdminMarketingLabel
+  filterSalespersonsByBranch
 } from '../utils/branchAccess';
 import { jsPDF } from 'jspdf';
 import { EmailSenderModal } from './EmailSenderModal';
@@ -464,7 +462,7 @@ const MARKETING_PERSONS = [
  */
 export const matchesCableItem = (item: Item, query: string): boolean => {
   if (!query || !query.trim()) return true;
-  return matchesFlexibleSearch(item.name || '', query, `${item.sizeSpec || ''} ${item.category || ''}`);
+  return matchesItemSearch(item, query);
 };
 
 /**
@@ -639,15 +637,12 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
     if (!currentUser) return 'Subrata';
     const sp = (salespersons || []).find(
       (s) =>
-        isMarketingOfficer(s) &&
-        (s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
-          s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
-          (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase())))
+        s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
+        s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
+        (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase()))
     );
-    if (sp?.name) return sp.name;
-    if (isSuperAdmin) return salespersons.find(isMarketingOfficer)?.name || 'Subrata';
-    return currentUser.name || currentUser.username || 'Subrata';
-  }, [currentUser, salespersons, isSuperAdmin]);
+    return sp?.name || currentUser.name || currentUser.username || 'Subrata';
+  }, [currentUser, salespersons]);
   const [categoryOrder, setCategoryOrder] = useState<string[]>(() => getAllCategories());
   useEffect(() => {
     const refreshCategories = () => setCategoryOrder(getAllCategories());
@@ -1532,7 +1527,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   // Marketing user directory names (default Subrata)
   const userDirectoryNames = useMemo(() => {
     const fromSp = salespersons
-      .filter(isMarketingOfficer)
       .map((s) => normalizeMarketingPersonName(s.name?.trim()))
       .filter((n): n is string => Boolean(n && n.length > 0));
     const unique = Array.from(new Set(fromSp));
@@ -1543,7 +1537,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   const allMarketingFilterNames = useMemo(() => {
     const set = new Set<string>();
     const addClean = (rawName?: string | null) => {
-      if (!rawName || !rawName.trim() || isAdminMarketingLabel(rawName, salespersons)) return;
+      if (!rawName || !rawName.trim()) return;
       const clean = normalizeMarketingPersonName(rawName.trim());
       if (clean) set.add(clean);
     };
@@ -2331,21 +2325,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
     );
   }, [branches]);
 
-  const requisitionPartyLoginScope = useMemo(
-    () => getUserLoginFilters(currentUser, salespersons, activeBranches),
-    [currentUser, salespersons, activeBranches]
-  );
-  const requisitionPartyScopeBranch =
-    requisitionPartyLoginScope.isRestricted &&
-    requisitionPartyLoginScope.branchId &&
-    !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchId.toLowerCase().trim())
-      ? requisitionPartyLoginScope.branchId
-      : requisitionPartyLoginScope.isRestricted &&
-          requisitionPartyLoginScope.branchName &&
-          !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchName.toLowerCase().trim())
-        ? requisitionPartyLoginScope.branchName
-        : null;
-
   const initialSalesCenter = useMemo(() => {
     const init = getUserLoginFilters(currentUser, salespersons, activeBranches);
     if (init.branchName && !init.branchName.toLowerCase().includes('polycables')) {
@@ -2891,10 +2870,9 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Party Selection Handler
   const handleSelectParty = (p: Party) => {
-    const isDuplicateName = (partyNameCounts.get((p.name || '').trim().toLowerCase()) || 0) > 1;
-    const finalPartyName = isDuplicateName && p.address?.trim() ? `${p.name}, ${p.address.trim()}` : p.name;
-    setPartyName(finalPartyName);
-    setPartyAddress(p.address || '');
+    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || '');
+    setPartyName(sanitized.partyName);
+    setPartyAddress(sanitized.address);
 
     let inChargeOrSp = (p as any).inChargeName || p.salespersonName;
     if (!inChargeOrSp && p.salesmanCode) {
@@ -4225,9 +4203,13 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       const spCode = spMatch?.code || '134';
       const spName = spMatch?.name || customReq.marketingPersonName || 'Subrata Sutradhar';
 
+      const sanitizedPartyAndAddr = sanitizeBillPartyAndAddress(
+        customReq.partyName || customReq.branchName || 'Customer',
+        customReq.partyAddress || 'Madhupur'
+      );
       const bHeader: BillHeader = {
-        partyName: customReq.partyName || customReq.branchName || 'Customer',
-        address: customReq.partyAddress || 'Madhupur',
+        partyName: sanitizedPartyAndAddr.partyName || 'Customer',
+        address: sanitizedPartyAndAddr.address || 'Madhupur',
         orderNumber: cleanBillNo,
         billNo: cleanBillNo,
         challanNo: (customReq.deliveryHistory && (customReq.deliveryHistory[0] as any)?.challanNo) || '',
@@ -4667,47 +4649,10 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Combined party list with sales centers
   const allPartiesWithSalesCenters = useMemo(() => {
-    const scopedParties = requisitionPartyScopeBranch
-      ? parties.filter((party) =>
-          partyMatchesBranch(
-            party,
-            requisitionPartyScopeBranch,
-            activeBranches,
-            salespersons
-          )
-        )
-      : parties;
-    const scopedSalesCenters = requisitionPartyScopeBranch
-      ? salesCenterParties.filter((party) =>
-          partyMatchesBranch(
-            party,
-            requisitionPartyScopeBranch,
-            activeBranches,
-            salespersons
-          )
-        )
-      : salesCenterParties;
-    return [
-      ...scopedSalesCenters.filter(
-        (center) =>
-          !scopedParties.some(
-            (party) => party.name.trim().toLowerCase() === center.name.trim().toLowerCase()
-          )
-      ),
-      ...scopedParties.filter(
-        (party) =>
-          !scopedSalesCenters.some(
-            (center) => center.name.trim().toLowerCase() === party.name.trim().toLowerCase()
-          )
-      )
-    ];
-  }, [
-    parties,
-    salesCenterParties,
-    requisitionPartyScopeBranch,
-    activeBranches,
-    salespersons
-  ]);
+    const lowerPartyNames = new Set(parties.map((p) => p.name.trim().toLowerCase()));
+    const validSC = salesCenterParties.filter((sc) => !lowerPartyNames.has(sc.name.trim().toLowerCase()));
+    return [...salesCenterParties, ...parties.filter((p) => !salesCenterParties.some(sc => sc.name.trim().toLowerCase() === p.name.trim().toLowerCase()))];
+  }, [parties, salesCenterParties]);
 
   // Filtered party list
   const filteredParties = useMemo(() => {
@@ -4821,7 +4766,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <PolyCablesLogo size="xl" showSubtitle={true} subtitleText="IND. LTD." />
               </div>
               <div className="flex justify-center">
-                <span className="requisition-entry-badge bg-slate-950 text-white text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm">
+                <span className="bg-white text-slate-950 border-2 border-slate-950 text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm requisition-slip-badge">
                   REQUISITION ENTRY SLIP
                 </span>
               </div>
@@ -7935,8 +7880,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       {/* MODAL FOR VIEWING PAST REQUISITION SLIP                                   */}
       {/* ========================================================================= */}
       {selectedRequisitionForView && (
-        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
+        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3">
               <h3 className="text-base font-bold text-white">Requisition {selectedRequisitionForView.reqNo}</h3>
               <button
@@ -7954,7 +7899,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <div className="flex justify-center mb-1">
                   <PolyCablesLogo size="lg" showSubtitle={true} subtitleText="IND. LTD." />
                 </div>
-                <div className="text-[10px] font-black uppercase tracking-wider bg-slate-950 text-white px-3 py-0.5 rounded-full inline-block mt-1">
+                <div className="text-[10px] font-black uppercase tracking-wider bg-white text-slate-950 border-2 border-slate-950 px-3 py-0.5 rounded-full inline-block mt-1 requisition-slip-badge">
                   REQUISITION SLIP {reqPrintCopyType ? `• ${reqPrintCopyType}` : ''}
                 </div>
               </div>
@@ -8773,8 +8718,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
       {/* Delivery Challan View, Download & Reprint Modal (Factory -> Delivered) */}
       {previewDeliveryChallan && (
-        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
+        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3 no-print">
               <div className="flex items-center gap-2">
                 <Truck className="w-5 h-5 text-cyan-400" />
@@ -8827,7 +8772,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 {company?.address && (
                   <p className="text-[11px] text-slate-600">{company.address}</p>
                 )}
-                <div className="delivery-challan-badge challan-badge inline-block mt-1.5 px-4 py-0.5 rounded bg-slate-950 text-white font-black text-xs uppercase tracking-widest">
+                <div className="inline-block mt-1.5 px-4 py-0.5 rounded bg-white text-slate-950 border-2 border-slate-950 font-black text-xs uppercase tracking-widest delivery-challan-badge">
                   DELIVERY CHALLAN
                 </div>
               </div>
@@ -9049,75 +8994,34 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
         </div>
       )}
 
-      {/* Print Specific CSS */}
+      {/* Print Specific CSS - Scoped cleanly so Entry Slip & Challan print full-width without breaking other views */}
       <style>{`
-        @page {
-          size: A4 landscape;
-          margin: 5mm;
-        }
         @media print {
-          html, body {
-            width: 100% !important;
-            height: auto !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-          }
-          body * {
-            visibility: hidden !important;
-          }
-          .no-print, .no-print *, nav, aside, header:not(.printable-header) {
+          body:has(.requisition-page-wrapper) .requisition-page-wrapper > *:not(:has(#requisition-print-slip)):not(:has(#requisition-modal-print-slip)):not(:has(#factory-delivery-challan-print)) {
             display: none !important;
-            visibility: hidden !important;
-          }
-          .fixed.inset-0, [class*="backdrop-blur"] {
-            position: static !important;
-            inset: auto !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            background: transparent !important;
-            backdrop-filter: none !important;
           }
           #requisition-print-slip,
-          #requisition-print-slip *,
           #requisition-modal-print-slip,
-          #requisition-modal-print-slip *,
-          #factory-delivery-challan-print,
-          #factory-delivery-challan-print * {
-            visibility: visible !important;
-          }
-          #requisition-print-slip,
-          #requisition-modal-print-slip {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
-            width: 142mm !important;
-            max-width: 50% !important;
-            max-height: none !important;
-            padding: 6mm !important;
-            margin: 0 !important;
-            box-shadow: none !important;
-            border: 1px solid #000000 !important;
-            background: white !important;
-            color: black !important;
-            font-size: 11px !important;
-            transform: none !important;
-          }
           #factory-delivery-challan-print {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: relative !important;
+            display: block !important;
+            visibility: visible !important;
             width: 100% !important;
             max-width: 100% !important;
             max-height: none !important;
-            padding: 8mm !important;
+            padding: 6mm !important;
             margin: 0 auto !important;
             box-shadow: none !important;
-            border: none !important;
-            background: white !important;
-            color: black !important;
+            border: 1px solid #000000 !important;
+            background: #ffffff !important;
+            color: #000000 !important;
             font-size: 11px !important;
             transform: none !important;
+          }
+          #requisition-print-slip *,
+          #requisition-modal-print-slip *,
+          #factory-delivery-challan-print * {
+            visibility: visible !important;
           }
         }
       `}</style>
