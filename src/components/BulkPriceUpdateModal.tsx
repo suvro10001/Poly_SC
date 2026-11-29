@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { getAllCategories } from '../utils/categoryHelper';
 import { getTodayDDMMYY } from '../utils/dateUtils';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { syncSpecialItemRatesWithBaseItems } from '../utils/stockHelper';
 import { getNextMonotonicSnapshotIso, getPriceListSnapshots, savePriceListSnapshots, toCompactSnapshotItems } from '../utils/priceCircularHelper';
 import { safeSetStorageItem } from '../utils/indexedDbStorage';
@@ -71,12 +71,7 @@ export const BulkPriceUpdateModal: React.FC<BulkPriceUpdateModalProps> = ({
     const matched = items.filter((item) => {
       if (selectedCategory !== 'All' && item.category !== selectedCategory) return false;
       if (searchQuery.trim()) {
-        const matches = matchesFlexibleSearch(
-          `${item.name} ${item.sizeSpec || ''} ${item.category || ''}`,
-          searchQuery.trim(),
-          `${item.category || ''} ${item.code || ''}`
-        );
-        if (!matches) return false;
+        if (!matchesItemSearch(item, searchQuery.trim())) return false;
       }
       return true;
     });

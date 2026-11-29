@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Item, SpecialItem } from '../types';
 import { PageHeaderWithActions } from './PageHeaderWithActions';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { 
   Trash2, 
@@ -48,11 +48,7 @@ export const ItemTrashPage: React.FC<ItemTrashPageProps> = ({
   const filtered = useMemo(() => {
     const raw = trashItems.filter(item => {
       if (!item) return false;
-      return matchesFlexibleSearch(
-        `${item.name || ''} ${(item as any).sizeSpec || ''} ${(item as any).category || ''}`,
-        searchTerm,
-        `${(item as any).code || ''}`
-      );
+      return matchesItemSearch(item, searchTerm);
     });
     return groupItemsByCategoryOrder(raw as any[], categoryOrder).orderedItems as typeof raw;
   }, [trashItems, searchTerm, categoryOrder]);

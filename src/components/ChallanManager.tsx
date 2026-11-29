@@ -112,7 +112,7 @@ import {
   GripVertical,
   UserCheck
 } from 'lucide-react';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
+import { matchesFlexibleSearch, matchesItemSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
 
 // DPI conversion constant for 5.5" x 8.5" Slip Pad: 96 CSS pixels = 1 inch
 const DPI = 96;
@@ -2094,7 +2094,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
       if (filterItemName.trim()) {
         const qItem = filterItemName.trim();
         const hasItem = (c.lines || []).some((l) =>
-          matchesFlexibleSearch(`${l.itemDescription || ''} ${l.sizeSpec || ''}`, qItem)
+          matchesItemSearch(l, qItem)
         );
         if (!hasItem) return false;
       }
@@ -2142,7 +2142,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
         const rem = (c.remarks || '').toLowerCase();
         const cName = (c.receivedCopyName || '').toLowerCase();
         const hasItemMatch = (c.lines || []).some((l) =>
-          matchesFlexibleSearch(`${l.itemDescription || ''} ${l.sizeSpec || ''}`, q)
+          matchesItemSearch(l, q)
         );
 
         const matches =
@@ -3415,13 +3415,14 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
           {/* ========================================================================= */}
           {/* THE DOCUMENT PAPER / PAD CANVAS (Matching Bill page 1-to-1) */}
           {/* ========================================================================= */}
-          <div className="bill-paper-dimensions max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] font-sans transition-all relative print:rounded-none print:border-none print:shadow-none print:w-[7.2in] print:max-w-[7.2in] print:min-h-[10in] print:pt-0 print:px-[0.28in] print:pb-[0.28in]">
-            {/* Top 1.5" strictly reserved for Company Logo */}
+          <div className="bill-paper-dimensions challan-print-sheet max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] font-sans transition-all relative print:rounded-none print:border-none print:shadow-none print:w-[7.2in] print:max-w-[7.2in] print:min-h-0 print:max-h-[9.85in] print:overflow-hidden print:pt-0 print:px-[0.24in] print:pb-[0.14in]">
+            {/* Top 1.5" strictly reserved for Company Logo in plain/print */}
             <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
               <div
-                style={{ height: '1.5in', minHeight: '1.5in' }}
                 className={`flex items-center justify-center ${
-                  challanPadHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
+                  challanPadHeaderMode !== 'plain'
+                    ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
+                    : 'h-[1.5in] min-h-[1.5in]'
                 }`}
               >
                 <PolyCablesLogo size="xl" showSubtitle={false} subtitleText="" />
@@ -3451,7 +3452,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               ) : null}
 
               <div className="pt-1.5 pb-1">
-                <span className="inline-block bg-slate-950 text-white text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs">
+                <span className="inline-block bg-white text-black border-2 border-black text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs delivery-challan-badge">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -3814,8 +3815,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                     const matchedRaw = items.filter((i) => {
                       if (!qDesc) return true;
-                      const fullText = `${i.name} ${i.category || ''} ${i.sizeSpec || ''} ${i.unit || ''}`.trim();
-                      return matchesFlexibleSearch(fullText, qDesc);
+                      return matchesItemSearch(i, qDesc);
                     });
                     const groupedFiltered = groupItemsByCategoryOrder(matchedRaw, categoryOrderList);
                     const filteredItems = groupedFiltered.orderedItems;
@@ -4499,7 +4499,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
             {/* Clearance space after Challan table & In Word: min 5 lines normally, 3 lines when many items */}
             <div
-              className={`${
+              className={`bill-clearance-spacer ${
                 formLines.filter((l) => l.itemDescription?.trim() || (Number(l.coilQty) || 0) > 0).length >= 10
                   ? 'min-h-[42px] h-[42px]'
                   : 'min-h-[75px] h-[75px]'
@@ -5558,7 +5558,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               {/* STANDARD A4 / LETTER DELIVERY CHALLAN (PLAIN / HIDE LOGO / HIDE ALL) */}
               {/* ========================================================= */}
               <div
-                className="print-paper-sheet challan-print-sheet bill-paper-dimensions bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden print:border-none print:shadow-none print:overflow-visible print:max-h-none"
+                className="print-paper-sheet challan-print-sheet bill-paper-dimensions bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden print:border-none print:shadow-none print:overflow-hidden print:min-h-0 print:max-h-[9.85in]"
                 style={{
                   width: '7.2in',
                   maxWidth: '7.2in',
@@ -5569,12 +5569,13 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               >
                   <div className="relative flex flex-col justify-between h-full overflow-hidden">
                     <div className="relative z-10 space-y-1.5">
-                      {/* Header: Top 1.5" strictly reserved for Company Logo */}
+                      {/* Header: Top 1.5" strictly reserved for Company Logo in plain/print */}
                       <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
                         <div
-                          style={{ height: '1.5in', minHeight: '1.5in' }}
                           className={`flex items-center justify-center ${
-                            challanPadHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
+                            challanPadHeaderMode !== 'plain'
+                              ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
+                              : 'h-[1.5in] min-h-[1.5in]'
                           }`}
                         >
                           <PolyCablesLogo size="xl" showSubtitle={false} subtitleText="" />
@@ -5601,7 +5602,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                         {/* Delivery Challan Badge */}
                         <div className="pt-1 pb-0.5">
-                          <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase print:bg-transparent print:text-black print:border-black delivery-challan-badge">
+                          <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
                             DELIVERY CHALLAN
                           </span>
                         </div>
@@ -5747,7 +5748,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                       {/* Signatures: min 5 lines normally, 3 lines when many items */}
                       <div
-                        className={`${
+                        className={`bill-clearance-spacer ${
                           (previewingChallan.lines?.length || 0) >= 10
                             ? 'min-h-[42px] h-[42px]'
                             : 'min-h-[75px] h-[75px]'

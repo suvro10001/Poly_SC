@@ -43,7 +43,7 @@ import {
 } from 'lucide-react';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
 import { parseDateToISO, formatDateDDMMYY } from '../utils/dateUtils';
-import { sortItemsCategorySerialWise, matchesFlexibleSearch, getCategorySerialRank } from '../utils/searchHelper';
+import { sortItemsCategorySerialWise, matchesItemSearch, getCategorySerialRank } from '../utils/searchHelper';
 import { getAllCategories, isColorApplicableCable } from '../utils/categoryHelper';
 import {
   ResponsiveContainer,
@@ -736,10 +736,7 @@ export const AISalesForecastModal: React.FC<AISalesForecastModalProps> = ({
         return false;
       }
       if (!searchItem.trim()) return true;
-      return (
-        matchesFlexibleSearch(rec.item.name, searchItem, `${rec.item.category || ''}`) ||
-        rec.item.name.toLowerCase().includes(searchItem.toLowerCase())
-      );
+      return matchesItemSearch(rec.item, searchItem);
     });
   }, [
     masterOrderedItems,

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { formatDateDDMMYY } from './dateUtils';
+import { sanitizeBillPartyAndAddress } from './partyDeduplication';
 
 const DARK_THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FF000000' } },
@@ -557,23 +558,153 @@ export async function exportActiveDocumentToStyledExcel(
     const centerNode = root.querySelector<HTMLElement>('.madhupur-address-line');
     const centerName = centerNode ? cleanText(centerNode.textContent) : 'POLY CABLES SALES CENTER / HEAD OFFICE';
 
-    // Extract metadata paragraphs/inputs outside tables
+    // Extract clean, non-duplicated leaf metadata rows outside tables (supporting form inputs/selects and skipping parent wrappers)
+    const extractMetaNodeText = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return node.textContent || '';
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as HTMLElement;
+      if (
+        el.classList.contains('no-print') ||
+        el.classList.contains('sr-only') ||
+        el.classList.contains('madhupur-address-line') ||
+        el.classList.contains('bill-logo-spacer') ||
+        el.classList.contains('hide-on-preprinted-pad') ||
+        el.classList.contains('z-40') ||
+        el.classList.contains('z-50') ||
+        el.tagName === 'BUTTON' ||
+        el.tagName === 'SVG' ||
+        el.tagName === 'SCRIPT' ||
+        el.tagName === 'STYLE'
+      ) {
+        return '';
+      }
+      if (!detachedRoot) {
+        const cs = window.getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return '';
+      }
+      if (el instanceof HTMLInputElement) {
+        if (['checkbox', 'radio', 'hidden', 'file', 'button', 'submit'].includes(el.type)) return '';
+        return cleanText(el.value);
+      }
+      if (el instanceof HTMLSelectElement) {
+        return cleanText(el.options[el.selectedIndex]?.text || el.value);
+      }
+      if (el instanceof HTMLTextAreaElement) {
+        return cleanText(el.value);
+      }
+      const parts: string[] = [];
+      node.childNodes.forEach((child) => {
+        const t = extractMetaNodeText(child);
+        if (t) parts.push(t);
+      });
+      return parts.join(' ');
+    };
+
+    const isMetaEligibleElement = (el: HTMLElement): boolean => {
+      if (
+        el.closest('table, thead, tbody, tfoot, .no-print, .madhupur-address-line, .bill-logo-spacer, .z-40, .z-50')
+      ) {
+        return false;
+      }
+      if (!detachedRoot) {
+        const cs = window.getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      }
+      return true;
+    };
+
+    const rawBlocks = Array.from(root.querySelectorAll<HTMLElement>('p, div')).filter(isMetaEligibleElement);
+    const blockHasFieldLabel = (el: HTMLElement): boolean => {
+      const txt = cleanText(extractMetaNodeText(el)).replace(/\s*:\s*/g, ': ');
+      return /^[A-Za-z][A-Za-z0-9.\s/'-]{1,28}:/.test(txt);
+    };
+
+    const consumedChildMetaEls = new Set<HTMLElement>();
     const metaLines: string[] = [];
     const seenMeta = new Set<string>();
-    const metaCandidates = Array.from(root.querySelectorAll<HTMLElement>('p, div'))
-      .filter((el) => {
-        if (el.closest('table') || el.closest('.no-print') || el.closest('tfoot') || el.closest('thead')) return false;
-        if (el.children.length > 3) return false;
-        const txt = cleanText(el.textContent);
-        return txt.length >= 4 && txt.length <= 140 && txt.includes(':');
-      });
+    const seenMetaKeys = new Map<string, number>();
 
-    for (const el of metaCandidates) {
-      const txt = cleanText(el.textContent);
-      if (!seenMeta.has(txt) && !txt.toLowerCase().includes('poly cables')) {
-        seenMeta.add(txt);
-        metaLines.push(txt);
-        if (metaLines.length >= 10) break;
+    for (const el of rawBlocks) {
+      if (consumedChildMetaEls.has(el)) continue;
+
+      const labelDescendants = Array.from(el.querySelectorAll<HTMLElement>('p, div')).filter(
+        (d) => isMetaEligibleElement(d) && blockHasFieldLabel(d)
+      );
+
+      // Skip parent multi-row wrapper containers (e.g., 2-column grid wrapper or left/right column wrapper)
+      if (labelDescendants.length > 0) {
+        // Exception: single horizontal row pairing "<Field>: <val>" + "Date: <val>" inside editable views
+        const directFieldChildren = Array.from(el.children).filter(
+          (c): c is HTMLElement => (c.tagName === 'DIV' || c.tagName === 'P') && blockHasFieldLabel(c as HTMLElement)
+        );
+        const isSingleFieldWithDateRow =
+          directFieldChildren.length === 2 &&
+          labelDescendants.length === 2 &&
+          /^date\s*:/i.test(cleanText(extractMetaNodeText(directFieldChildren[1])));
+
+        if (!isSingleFieldWithDateRow) {
+          continue;
+        }
+        directFieldChildren.forEach((child) => consumedChildMetaEls.add(child));
+      }
+
+      const txtRaw = cleanText(extractMetaNodeText(el)).replace(/\s*:\s*/g, ': ');
+      if (txtRaw.length < 3 || txtRaw.length > 180 || !txtRaw.includes(':')) continue;
+      let txt = txtRaw;
+      const lowerRaw = txtRaw.toLowerCase();
+      if (lowerRaw.includes('poly cables') || lowerRaw.startsWith('in word:') || lowerRaw.includes('received copy:')) continue;
+
+      const leadingFieldMatch = txt.match(/^([A-Za-z][A-Za-z0-9.\s/'-]{1,26}):\s*(.*)$/);
+      const rawLabelKey = leadingFieldMatch ? leadingFieldMatch[1].toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+      if (rawLabelKey === 'partyname' && leadingFieldMatch) {
+        const cleaned = sanitizeBillPartyAndAddress(leadingFieldMatch[2], '');
+        txt = `Party Name: ${cleaned.partyName}`;
+      } else if (rawLabelKey === 'address' && leadingFieldMatch) {
+        const cleaned = sanitizeBillPartyAndAddress('', leadingFieldMatch[2]);
+        txt = `Address: ${cleaned.address}`;
+      }
+
+      const lower = txt.toLowerCase();
+      const dedupeNorm = lower.replace(/\s+/g, ' ').trim();
+      if (seenMeta.has(dedupeNorm)) continue;
+
+      // Also prevent duplicate label+empty vs label+value or repeated label lines
+      const leadingLabelMatch = dedupeNorm.match(/^([a-z0-9.\s/'-]{2,26}):\s*(.*)$/);
+      const labelKey = leadingLabelMatch ? leadingLabelMatch[1].replace(/[^a-z0-9]/g, '') : '';
+      const labelVal = leadingLabelMatch ? leadingLabelMatch[2].trim() : '';
+      if (labelKey && seenMetaKeys.has(labelKey) && !dedupeNorm.includes('date:')) {
+        const existingIdx = seenMetaKeys.get(labelKey)!;
+        if (!labelVal) continue;
+        if (metaLines[existingIdx] && metaLines[existingIdx].toLowerCase().endsWith(':')) {
+          metaLines[existingIdx] = txt;
+          seenMeta.add(dedupeNorm);
+          continue;
+        }
+        continue;
+      }
+
+      seenMeta.add(dedupeNorm);
+      if (labelKey && !dedupeNorm.includes('date:')) {
+        seenMetaKeys.set(labelKey, metaLines.length);
+      }
+      metaLines.push(txt);
+      if (metaLines.length >= 12) break;
+    }
+
+    // Cross-sanitize Party Name and Address metadata lines so address never repeats inside Party Name
+    const partyMetaIdx = seenMetaKeys.get('partyname');
+    const addrMetaIdx = seenMetaKeys.get('address');
+    if (partyMetaIdx !== undefined || addrMetaIdx !== undefined) {
+      const rawPartyVal = partyMetaIdx !== undefined ? metaLines[partyMetaIdx].replace(/^party\s*name\s*:\s*/i, '') : '';
+      const rawAddrVal = addrMetaIdx !== undefined ? metaLines[addrMetaIdx].replace(/^address\s*:\s*/i, '') : '';
+      const sanitized = sanitizeBillPartyAndAddress(rawPartyVal, rawAddrVal);
+      if (partyMetaIdx !== undefined) {
+        metaLines[partyMetaIdx] = `Party Name: ${sanitized.partyName}`;
+      }
+      if (addrMetaIdx !== undefined) {
+        metaLines[addrMetaIdx] = `Address: ${sanitized.address}`;
       }
     }
 

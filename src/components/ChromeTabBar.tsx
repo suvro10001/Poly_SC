@@ -237,13 +237,13 @@ export const ChromeTabBar: React.FC<ChromeTabBarProps> = ({
   const visibleTabs = tabs.filter((t) => t.viewTab !== 'report_dashboard');
 
   return (
-    <div className="bg-[#071924]/45 backdrop-blur-xl border-b border-white/[0.10] flex items-center px-2.5 pt-1 select-none min-h-[38px] no-print">
+    <div className="bg-[#061621]/65 backdrop-blur-xl border-b border-white/[0.10] flex items-center px-3 pt-1.5 select-none min-h-[40px] no-print">
       {/* Back Button: opens previous page where user was */}
       {onBack && (
         <button
           type="button"
           onClick={onBack}
-          className="p-1.5 text-slate-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.12] rounded-lg transition-all mr-1.5 cursor-pointer shrink-0 flex items-center justify-center shadow-xs active:scale-95"
+          className="p-1.5 text-slate-300 hover:text-white bg-white/[0.05] hover:bg-white/[0.10] border border-white/[0.11] rounded-lg transition-all mr-1.5 cursor-pointer shrink-0 flex items-center justify-center shadow-xs active:scale-95"
           title="Back to previous page"
         >
           <ArrowLeft className="w-3.5 h-3.5 text-amber-300" />
@@ -254,7 +254,7 @@ export const ChromeTabBar: React.FC<ChromeTabBarProps> = ({
       <button
         type="button"
         onClick={scrollLeft}
-        className="p-1 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded transition-colors mr-1 cursor-pointer shrink-0 hidden sm:flex items-center justify-center"
+        className="p-1 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-md transition-colors mr-1 cursor-pointer shrink-0 hidden sm:flex items-center justify-center"
         title="Scroll tabs left"
       >
         <ChevronLeft className="w-3.5 h-3.5" />
@@ -263,7 +263,7 @@ export const ChromeTabBar: React.FC<ChromeTabBarProps> = ({
       {/* Tabs Container */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 flex items-end space-x-1 overflow-x-auto scrollbar-none py-0.5 min-w-0"
+        className="flex-1 flex items-end space-x-1.5 overflow-x-auto scrollbar-none py-0.5 min-w-0"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
         {visibleTabs.map((tab) => {
@@ -274,10 +274,10 @@ export const ChromeTabBar: React.FC<ChromeTabBarProps> = ({
             <div
               key={tab.id}
               onClick={() => onSelectTab(tab.id)}
-              className={`group relative flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1.5 rounded-t-lg text-xs font-semibold cursor-pointer transition-all shrink-0 max-w-[150px] sm:max-w-[210px] border-t border-x backdrop-blur-md ${
+              className={`group relative flex items-center space-x-1.5 sm:space-x-2 px-3 py-1.5 rounded-t-lg text-xs font-semibold cursor-pointer transition-all shrink-0 max-w-[160px] sm:max-w-[220px] border-t border-x backdrop-blur-md ${
                 isActive
-                  ? 'bg-[#0d2738]/75 text-white border-cyan-300/35 shadow-[0_0_16px_rgba(34,211,238,0.18)] ring-1 ring-cyan-400/20'
-                  : 'bg-white/[0.03] text-slate-300 border-white/[0.08] hover:bg-white/[0.07] hover:text-white'
+                  ? 'bg-[#0c2536]/88 text-white border-cyan-400/40 shadow-[0_-2px_14px_rgba(34,211,238,0.16)] ring-1 ring-cyan-400/20'
+                  : 'bg-white/[0.03] text-slate-300 border-white/[0.07] hover:bg-white/[0.08] hover:text-white'
               }`}
               title={tab.title || meta.title}
             >

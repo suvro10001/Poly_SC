@@ -2,11 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { X, UserPlus, Building2, User, Phone, MapPin, DollarSign, Check } from 'lucide-react';
 import { Party, Salesperson, BranchLocation, AuthUser } from '../types';
 import { isUnwantedSalesCenter } from '../utils/branchAccess';
+import { findCompositeDuplicateParty, formatMarketingPersonLabel } from '../utils/partyDeduplication';
 
 interface AddPartyModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (newParty: Party) => void;
+  parties?: Party[];
+  onDuplicateSkipped?: (info: { party: Party; existing: Party; marketingPersonLabel: string }) => void;
   salespersons?: Salesperson[];
   branches?: BranchLocation[];
   currentUser?: AuthUser | null;
@@ -19,6 +22,8 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  parties = [],
+  onDuplicateSkipped,
   salespersons = [],
   branches = [],
   currentUser,
@@ -74,6 +79,16 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
       branchName: matchedBranch?.name || defaultBranchName || undefined,
       createdBy: currentUser?.name || 'System',
     };
+
+    const existingDuplicate = findCompositeDuplicateParty(newParty, parties, salespersons);
+    if (existingDuplicate) {
+      const mktLabel = formatMarketingPersonLabel(newParty, salespersons);
+      setError(
+        `Duplicate skipped: "${newParty.name}" under Marketing Officer "${mktLabel}" already exists. Change the Party Name or select a different Marketing Officer.`
+      );
+      onDuplicateSkipped?.({ party: newParty, existing: existingDuplicate, marketingPersonLabel: mktLabel });
+      return;
+    }
 
     onSave(newParty);
   };

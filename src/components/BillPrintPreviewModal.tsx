@@ -11,6 +11,7 @@ import { SlipPadPrintPreviewSettings } from './SlipPadPrintPreviewSettings';
 import { PrinterAutoConfigModal } from './PrinterAutoConfigModal';
 import { triggerAutoConfiguredPrint } from '../utils/printerAutoConfig';
 import { stripBranchPrefixForPrint, DEFAULT_HEAD_OFFICE_BRANCH, findHeadOfficeBranch } from '../utils/salesCenterHelper';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 
 export interface BillPrintPreviewModalProps {
   isOpen: boolean;
@@ -44,7 +45,15 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
 }) => {
   if (!isOpen || !bill) return null;
 
-  const header = bill.header;
+  const { partyName: cleanPartyName, address: cleanAddress } = sanitizeBillPartyAndAddress(
+    bill.header?.partyName,
+    bill.header?.address
+  );
+  const header: BillHeader = {
+    ...bill.header,
+    partyName: cleanPartyName,
+    address: cleanAddress
+  };
   const lines = bill.lines || [];
   const company = bill.company || propCompany || {
     name: 'POLY CABLES',
@@ -870,7 +879,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
             ) : (
               /* Standard Bill 7.2" x 10" Paper Sheet Preview Canvas - Single Page Fit */
               <div 
-                className="print-paper-sheet bill-paper-dimensions bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden relative print:border-none print:shadow-none print:overflow-visible print:max-h-none"
+                className={`print-paper-sheet bill-paper-dimensions ${docType !== 'challan' ? 'bill-print-sheet' : 'challan-print-sheet'} bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden relative print:border-none print:shadow-none print:overflow-hidden print:min-h-0 print:max-h-[9.85in]`}
                 style={{
                   width: '7.2in',
                   maxWidth: '7.2in',
@@ -912,7 +921,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
                     <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
                       <div
                         style={{ height: '1.5in', minHeight: '1.5in' }}
-                        className={`flex items-center justify-center ${
+                        className={`bill-logo-spacer flex items-center justify-center ${
                           padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
                         }`}
                       >
@@ -975,55 +984,55 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
                       </div>
 
                       {/* Right Side: Order No, Bill No, Challan No, Ref No, Salesman Code */}
-                      <div className="w-[265px] flex-none space-y-0.5">
+                      <div className="w-[308px] flex-none space-y-0.5">
                         <div className="flex items-center justify-start min-h-[19px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Order No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[82px] flex-none truncate text-center border-b border-dotted border-black pb-0">
+                          <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Order No.</span>
+                          <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                          <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0">
                             {header.orderNumber || '\u00A0'}
                           </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[72px] flex-none text-center pb-0">
+                          <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                          <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
                             {formatDateDDMMYY(header.orderDate) || formatDateDDMMYY(header.date) || '\u00A0'}
                           </span>
                         </div>
 
                         <div className="flex items-center justify-start min-h-[19px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Bill No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[82px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
+                          <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Bill No.</span>
+                          <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                          <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
                             {stripBranchPrefixForPrint(header.billNo) || '\u00A0'}
                           </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[72px] flex-none text-center pb-0">
+                          <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                          <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
                             {formatDateDDMMYY(header.date) || '\u00A0'}
                           </span>
                         </div>
 
                         <div className="flex items-center justify-start min-h-[19px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Challan No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[82px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
+                          <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Challan No.</span>
+                          <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                          <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
                             {header.challanNo || '\u00A0'}
                           </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[72px] flex-none text-center pb-0">
+                          <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                          <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
                             {formatDateDDMMYY(header.challanDate) || formatDateDDMMYY(header.date) || '\u00A0'}
                           </span>
                         </div>
 
                         <div className="flex items-center justify-start min-h-[19px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Ref. No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[184px] flex-none text-left pb-0">
+                          <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Ref. No.</span>
+                          <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                          <span className="font-semibold border-b border-dotted border-black flex-1 min-w-0 text-left pb-0 truncate">
                             {header.refNo || '\u00A0'}
                           </span>
                         </div>
 
                         <div className="flex items-center justify-start min-h-[19px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Salesman Code</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[184px] flex-none text-left pb-0 truncate">
+                          <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Salesman Code</span>
+                          <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                          <span className="font-semibold border-b border-dotted border-black flex-1 min-w-0 text-left pb-0 truncate">
                             {header.salesmanCode || '\u00A0'}
                           </span>
                         </div>
@@ -1142,7 +1151,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
 
                     {/* Clearance space: minimum 5 lines normally, 3 lines when items are many */}
                     <div
-                      className={`${
+                      className={`bill-clearance-spacer ${
                         lines.length >= 10 ? 'min-h-[42px]' : 'min-h-[75px]'
                       } flex-1 w-full`}
                       aria-hidden="true"

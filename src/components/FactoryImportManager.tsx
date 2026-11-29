@@ -41,7 +41,7 @@ import {
 } from 'lucide-react';
 import { defaultCompany, defaultBranches, defaultRequisitions } from '../data/defaultData';
 import { getItemFactoryImportQty, getItemLiveStock } from '../utils/stockHelper';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { matchImportedItemWithStored, ItemMatchResult } from '../utils/itemMatcher';
 import { isColorApplicableCable, getAllCategories } from '../utils/categoryHelper';
@@ -1745,7 +1745,7 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
     }
     if (!historySearch.trim()) return true;
     const term = historySearch.toLowerCase().trim();
-    const matchItems = (c.lines || []).some((l) => matchesFlexibleSearch(l.itemName || '', term));
+    const matchItems = (c.lines || []).some((l) => matchesItemSearch(l, term));
     return (
       c.challanNo.toLowerCase().includes(term) ||
       (c.branchName && c.branchName.toLowerCase().includes(term)) ||
@@ -2650,7 +2650,7 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
                   const queryVal = (lineSearchQueries[line.id] !== undefined ? lineSearchQueries[line.id] : (line.itemName || '')).trim();
                   const filteredItemOptionsRaw = items.filter((i) => {
                     if (!queryVal) return true;
-                    return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, queryVal, `${i.category || ''} ${i.code || ''}`);
+                    return matchesItemSearch(i, queryVal);
                   });
                   const groupedItemOptions = groupItemsByCategoryOrder(filteredItemOptionsRaw, categoryOrder);
                   const filteredItemOptions = groupedItemOptions.orderedItems;

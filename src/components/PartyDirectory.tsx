@@ -22,6 +22,14 @@ import {
   getGlobalDeletedIds,
   removeIdsFromAllTrashStorages
 } from '../utils/deletedTracker';
+import {
+  getCanonicalMarketingPersonKey,
+  normalizePartyNameForComposite,
+  findCompositeDuplicateParty,
+  partitionPartiesByCompositeDuplicate,
+  formatMarketingPersonLabel,
+  SkippedDuplicatePartyInfo
+} from '../utils/partyDeduplication';
 
 const cleanSalesCenterName = (name: string): string => {
   if (!name) return 'Madhupur Sales Center';
@@ -142,21 +150,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
   const getPartyMarketingPersonKey = (
     p: { salesmanCode?: string; salespersonName?: string } | null | undefined
   ): string => {
-    if (!p) return '__none__';
-    const code = (p.salesmanCode || '').trim().toLowerCase();
-    const name = (p.salespersonName || '').trim().toLowerCase();
-    if (!code && !name) return '__none__';
-    if (Array.isArray(salespersons) && salespersons.length > 0) {
-      const matched = salespersons.find(
-        (sp) =>
-          (code && ((sp.code || '').trim().toLowerCase() === code || (sp.id || '').trim().toLowerCase() === code)) ||
-          (name && (sp.name || '').trim().toLowerCase() === name)
-      );
-      if (matched) {
-        return `sp:${(matched.code || matched.id || matched.name || '').trim().toLowerCase()}`;
-      }
-    }
-    return `raw:${code || name}`;
+    return getCanonicalMarketingPersonKey(p, salespersons);
   };
 
   // High-performance duplicate party detector using O(N) multi-bucket indexing
@@ -174,7 +168,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
 
     for (const p of parties) {
       if (!p || !p.name) continue;
-      const rawLow = p.name.trim().toLowerCase();
+      const rawLow = normalizePartyNameForComposite(p.name);
       const norm = rawLow.replace(/[^a-z0-9]/g, '');
       const mktKey = getPartyMarketingPersonKey(p);
 
@@ -201,7 +195,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
     // Collect duplicate groups in single linear pass
     for (const p of parties) {
       if (!p || processed.has(p.id)) continue;
-      const rawLow = (p.name || '').trim().toLowerCase();
+      const rawLow = normalizePartyNameForComposite(p.name);
       const norm = rawLow.replace(/[^a-z0-9]/g, '');
       const mktKey = getPartyMarketingPersonKey(p);
       const pfx = norm.length >= 10 ? norm.slice(0, 12) : '';
@@ -499,7 +493,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
 
   useEffect(() => {
     if (!toastNotification) return;
-    const timer = setTimeout(() => setToastNotification(null), 3500);
+    const timer = setTimeout(() => setToastNotification(null), 5500);
     return () => clearTimeout(timer);
   }, [toastNotification]);
 
@@ -512,10 +506,11 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
     }
   });
 
-  // Duplicate conflict state for Manual Creation
-  const [createDuplicateConflict, setCreateDuplicateConflict] = useState<{
-    existing: Party;
-    newParty: Party;
+  // Summary banner for automatically skipped exact composite duplicates (Party Name + Marketing Person)
+  const [skippedDuplicateSummary, setSkippedDuplicateSummary] = useState<{
+    sourceLabel: string;
+    addedCount: number;
+    skipped: SkippedDuplicatePartyInfo[];
   } | null>(null);
 
   // Party-to-Party Transfer State ("Customer Directory, party to party transfer all bill and collection by one click")
@@ -721,42 +716,61 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
     fileName: string;
   } | null>(null);
 
-  const [pendingImportDuplicates, setPendingImportDuplicates] = useState<{
-    duplicates: { imported: Party; existing: Party }[];
-    allImported: Party[];
-    fileName: string;
-  } | null>(null);
-
   const checkImportDuplicatesAndProceed = (candidateParties: Party[], fileName: string) => {
-    const duplicatePairs: { imported: Party; existing: Party }[] = [];
+    const { uniqueParties, skippedDuplicates } = partitionPartiesByCompositeDuplicate(
+      candidateParties,
+      parties,
+      salespersons
+    );
 
-    candidateParties.forEach((imp) => {
-      const impMktKey = getPartyMarketingPersonKey(imp);
-      const match = parties.find(
-        (existing) =>
-          existing.name.trim().toLowerCase() === imp.name.trim().toLowerCase() &&
-          (existing.address || '').trim().toLowerCase() === (imp.address || '').trim().toLowerCase() &&
-          getPartyMarketingPersonKey(existing) === impMktKey
-      );
-      if (match) {
-        duplicatePairs.push({ imported: imp, existing: match });
-      }
-    });
-
-    if (duplicatePairs.length > 0) {
-      setPendingImportDuplicates({
-        duplicates: duplicatePairs,
-        allImported: candidateParties,
-        fileName
+    if (uniqueParties.length > 0) {
+      setParties((prev) => {
+        const { uniqueParties: safeUnique } = partitionPartiesByCompositeDuplicate(
+          uniqueParties,
+          prev,
+          salespersons
+        );
+        if (safeUnique.length === 0) return prev;
+        const next = [...prev, ...safeUnique];
+        try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
+        onSyncCloud?.({ parties: next }, true);
+        return next;
       });
+      setSearch('');
+    }
+
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    if (skippedDuplicates.length > 0) {
+      setSkippedDuplicateSummary({
+        sourceLabel: `Excel / CSV Import (${fileName})`,
+        addedCount: uniqueParties.length,
+        skipped: skippedDuplicates
+      });
+
+      const summaryMsg =
+        uniqueParties.length > 0
+          ? `Imported ${uniqueParties.length} new customer(s) from "${fileName}". Skipped ${skippedDuplicates.length} duplicate(s) matching Party Name + Marketing Person.`
+          : `All ${skippedDuplicates.length} row(s) in "${fileName}" matched existing Party Name + Marketing Person combinations and were skipped.`;
+
+      setImportStatus({
+        type: uniqueParties.length > 0 ? 'success' : 'error',
+        msg: summaryMsg
+      });
+      setToastNotification(summaryMsg);
+
+      if (uniqueParties.length > 0) {
+        setIsBulkAddOpen(false);
+      }
     } else {
-      // No duplicates detected, save immediately
-      setParties((prev) => [...prev, ...candidateParties]);
+      setSkippedDuplicateSummary(null);
+      const okMsg = `Successfully imported ${uniqueParties.length} customer(s) from "${fileName}"!`;
       setImportStatus({
         type: 'success',
-        msg: `Successfully imported ${candidateParties.length} customers from "${fileName}"!`
+        msg: okMsg
       });
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setToastNotification(okMsg);
+      setIsBulkAddOpen(false);
     }
   };
 
@@ -789,59 +803,6 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
     checkImportDuplicatesAndProceed(importedParties, fileName);
   };
 
-  const handleResolveDuplicatesKeepExisting = () => {
-    if (!pendingImportDuplicates) return;
-    const { duplicates, allImported, fileName } = pendingImportDuplicates;
-    const duplicateImportIds = new Set(duplicates.map((d) => d.imported.id));
-    const newPartiesToAdd = allImported.filter((p) => !duplicateImportIds.has(p.id));
-
-    setParties((prev) => [...prev, ...newPartiesToAdd]);
-    setPendingImportDuplicates(null);
-    setImportStatus({
-      type: 'success',
-      msg: `Imported ${newPartiesToAdd.length} new customer(s). Kept existing records for ${duplicates.length} duplicate(s).`
-    });
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const handleResolveDuplicatesOverwrite = () => {
-    if (!pendingImportDuplicates) return;
-    const { duplicates, allImported, fileName } = pendingImportDuplicates;
-
-    const overwriteMap = new Map<string, Party>();
-    duplicates.forEach((d) => {
-      overwriteMap.set(d.existing.id, { ...d.imported, id: d.existing.id });
-    });
-
-    const duplicateImportIds = new Set(duplicates.map((d) => d.imported.id));
-    const newPartiesToAdd = allImported.filter((p) => !duplicateImportIds.has(p.id));
-
-    setParties((prev) => {
-      const updatedExisting = prev.map((p) => (overwriteMap.has(p.id) ? overwriteMap.get(p.id)! : p));
-      return [...updatedExisting, ...newPartiesToAdd];
-    });
-
-    setPendingImportDuplicates(null);
-    setImportStatus({
-      type: 'success',
-      msg: `Overwrote ${duplicates.length} existing customer(s) and added ${newPartiesToAdd.length} new customer(s).`
-    });
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const handleResolveDuplicatesAddAll = () => {
-    if (!pendingImportDuplicates) return;
-    const { allImported, fileName } = pendingImportDuplicates;
-
-    setParties((prev) => [...prev, ...allImported]);
-    setPendingImportDuplicates(null);
-    setImportStatus({
-      type: 'success',
-      msg: `Imported all ${allImported.length} customers (including duplicates) from "${fileName}".`
-    });
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
   const handleXLSXFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -853,8 +814,9 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
       if (count === 0) {
         setImportStatus({
           type: 'error',
-          msg: 'No valid customer rows found in the selected Excel file.'
+          msg: 'No valid customer rows found in the selected Excel or CSV file.'
         });
+        if (fileInputRef.current) fileInputRef.current.value = '';
         return;
       }
 
@@ -868,13 +830,14 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
         return;
       }
 
-      // Check duplicates (same party name, address and salesperson name)
+      // Auto-skip duplicates by composite key (Party Name + Marketing Person) and import unique rows
       checkImportDuplicatesAndProceed(importedParties, file.name);
     } catch (err: any) {
       setImportStatus({
         type: 'error',
-        msg: err?.message || 'Error processing Excel file. Please ensure it is a valid .xlsx or .xls file.'
+        msg: err?.message || 'Error processing file. Please ensure it is a valid .xlsx, .xls, or .csv file.'
       });
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -1036,12 +999,31 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
 
     const updated: Party = {
       ...editForm,
+      name: editForm.name.trim(),
       salespersonName: spName,
       branchName: branchName,
       branchId: branchId,
       openingBalance: editForm.openingBalance !== undefined ? Number(editForm.openingBalance) : 0,
       updatedAt: new Date().toISOString()
     };
+
+    const existingDuplicate = findCompositeDuplicateParty(updated, parties, salespersons, updated.id);
+    if (existingDuplicate) {
+      const mktLabel = formatMarketingPersonLabel(updated, salespersons);
+      setSkippedDuplicateSummary({
+        sourceLabel: 'Customer Edit',
+        addedCount: 0,
+        skipped: [{ incoming: updated, existing: existingDuplicate, matchType: 'existing', marketingPersonLabel: mktLabel }]
+      });
+      setToastNotification(
+        `Skipped duplicate edit: "${updated.name}" (${mktLabel}) already exists in directory.`
+      );
+      setEditingId(null);
+      setEditForm(null);
+      originalPartyRef.current = null;
+      return;
+    }
+
     setParties((prev) => {
       const next = prev.map((p) => (p.id === updated.id ? updated : p));
       try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
@@ -1081,19 +1063,33 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
           }
           const updated: Party = {
             ...current,
+            name: current.name.trim(),
             salespersonName: spName,
             branchName: branchName,
             branchId: branchId,
             openingBalance: current.openingBalance !== undefined ? Number(current.openingBalance) : 0,
             updatedAt: new Date().toISOString()
           };
-          setParties((prev) => {
-            const next = prev.map((p) => (p.id === updated.id ? updated : p));
-            try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
-            onSyncCloud?.({ parties: next }, true);
-            return next;
-          });
-          setToastNotification(`Customer "${updated.name}" changes auto-saved.`);
+          const existingDuplicate = findCompositeDuplicateParty(updated, parties, salespersons, updated.id);
+          if (existingDuplicate) {
+            const mktLabel = formatMarketingPersonLabel(updated, salespersons);
+            setSkippedDuplicateSummary({
+              sourceLabel: 'Customer Auto-Save Edit',
+              addedCount: 0,
+              skipped: [{ incoming: updated, existing: existingDuplicate, matchType: 'existing', marketingPersonLabel: mktLabel }]
+            });
+            setToastNotification(
+              `Skipped duplicate edit: "${updated.name}" (${mktLabel}) already exists in directory.`
+            );
+          } else {
+            setParties((prev) => {
+              const next = prev.map((p) => (p.id === updated.id ? updated : p));
+              try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
+              onSyncCloud?.({ parties: next }, true);
+              return next;
+            });
+            setToastNotification(`Customer "${updated.name}" changes auto-saved.`);
+          }
         }
         setEditingId(null);
         setEditForm(null);
@@ -1108,7 +1104,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('touchstart', handleTouchOutside);
     };
-  }, [editingId, salespersons, setParties]);
+  }, [editingId, salespersons, parties, setParties]);
 
   const handleCreateParty = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1155,24 +1151,37 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
       updatedAt: new Date().toISOString()
     };
 
-    // Check duplicate: only flag as duplicate when name, address AND marketing person/salesman match
-    const newPartyMktKey = getPartyMarketingPersonKey(partyToAdd);
-    const existingDuplicate = parties.find(
-      (p) =>
-        p.name.trim().toLowerCase() === partyToAdd.name.toLowerCase() &&
-        (p.address || '').trim().toLowerCase() === (partyToAdd.address || '').toLowerCase() &&
-        getPartyMarketingPersonKey(p) === newPartyMktKey
-    );
+    // Composite key duplicate check: Party Name (case-insensitive, trimmed) + Marketing Person / Sales Officer
+    const existingDuplicate = findCompositeDuplicateParty(partyToAdd, parties, salespersons);
 
     if (existingDuplicate) {
-      setCreateDuplicateConflict({
-        existing: existingDuplicate,
-        newParty: partyToAdd
+      const mktLabel = formatMarketingPersonLabel(partyToAdd, salespersons);
+      setSkippedDuplicateSummary({
+        sourceLabel: 'Manual Party Creation',
+        addedCount: 0,
+        skipped: [
+          {
+            incoming: partyToAdd,
+            existing: existingDuplicate,
+            matchType: 'existing',
+            marketingPersonLabel: mktLabel
+          }
+        ]
       });
+      setToastNotification(
+        `Duplicate skipped: "${partyToAdd.name}" (${mktLabel}) already exists in directory.`
+      );
       return;
     }
 
-    setParties((prev) => [...prev, partyToAdd]);
+    setParties((prev) => {
+      if (findCompositeDuplicateParty(partyToAdd, prev, salespersons)) return prev;
+      const next = [...prev, partyToAdd];
+      try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
+      onSyncCloud?.({ parties: next }, true);
+      return next;
+    });
+    setSkippedDuplicateSummary(null);
     setIsAddingNew(false);
     setSearch(''); // Clear search filter so new customer is immediately visible live
     setNewParty({ name: '', address: '', phone: '', salesmanCode: '', salespersonName: '', openingBalance: '' });
@@ -1210,10 +1219,52 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
     });
 
     if (createdList.length > 0) {
-      setParties((prev) => [...prev, ...createdList]);
-      setBulkPartyText('');
-      setIsBulkAddOpen(false);
-      setToastNotification(`Added ${createdList.length} customers in bulk.`);
+      const { uniqueParties, skippedDuplicates } = partitionPartiesByCompositeDuplicate(
+        createdList,
+        parties,
+        salespersons
+      );
+
+      if (uniqueParties.length > 0) {
+        setParties((prev) => {
+          const { uniqueParties: safeUnique } = partitionPartiesByCompositeDuplicate(
+            uniqueParties,
+            prev,
+            salespersons
+          );
+          if (safeUnique.length === 0) return prev;
+          const next = [...prev, ...safeUnique];
+          try { localStorage.setItem('polycables_parties', JSON.stringify(next)); } catch {}
+          onSyncCloud?.({ parties: next }, true);
+          return next;
+        });
+      }
+
+      if (skippedDuplicates.length > 0) {
+        const msg =
+          uniqueParties.length > 0
+            ? `Bulk add: Added ${uniqueParties.length} customer(s) and skipped ${skippedDuplicates.length} duplicate(s) matching Party Name + Marketing Person.`
+            : `All ${skippedDuplicates.length} pasted customer(s) matched existing Party Name + Marketing Person entries and were skipped.`;
+        setSkippedDuplicateSummary({
+          sourceLabel: 'Bulk Text Paste',
+          addedCount: uniqueParties.length,
+          skipped: skippedDuplicates
+        });
+        setImportStatus({
+          type: uniqueParties.length > 0 ? 'success' : 'error',
+          msg
+        });
+        setToastNotification(msg);
+        if (uniqueParties.length > 0) {
+          setBulkPartyText('');
+          setIsBulkAddOpen(false);
+        }
+      } else {
+        setSkippedDuplicateSummary(null);
+        setBulkPartyText('');
+        setIsBulkAddOpen(false);
+        setToastNotification(`Added ${uniqueParties.length} customer(s) in bulk.`);
+      }
     }
   };
 
@@ -1499,7 +1550,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
                 }`}
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                <span>Import from Excel (.xlsx)</span>
+                <span>Import from Excel / CSV</span>
               </button>
               <button
                 type="button"
@@ -1539,11 +1590,11 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
               {bulkMode === 'xlsx' ? (
                 <div className="space-y-4">
                   <div className="cyber-glass-subcard p-3.5 rounded-xl space-y-2">
-                    <p className="font-bold text-cyan-200">Instructions for Excel File Upload:</p>
+                    <p className="font-bold text-cyan-200">Instructions for Excel / CSV File Upload:</p>
                     <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-1">
                       <li>Exact columns supported: <strong className="text-white">Party name</strong>, <strong className="text-white">Address</strong>, <strong className="text-white">Phone</strong>, <strong className="text-white">Salesperson</strong>, <strong className="text-white">Sales Center</strong>, <strong className="text-white">Opening Balance</strong>.</li>
                       <li>Column order is automatically detected based on headers.</li>
-                      <li>Existing salespersons and sales centers will be automatically matched and linked.</li>
+                      <li>Exact duplicates (same <strong className="text-white">Party Name + Marketing Person</strong>) are automatically skipped; same Party Name under a different Marketing Person is imported cleanly.</li>
                     </ul>
 
                     <div className="pt-1">
@@ -1562,7 +1613,7 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept=".xlsx, .xls"
+                      accept=".xlsx, .xls, .csv"
                       onChange={handleXLSXFileUpload}
                       className="hidden"
                       id="customer-xlsx-upload"
@@ -1570,8 +1621,8 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
                     <label htmlFor="customer-xlsx-upload" className="cursor-pointer block space-y-2">
                       <Upload className="w-8 h-8 text-emerald-400 mx-auto" />
                       <div>
-                        <span className="font-bold text-sm text-white">Click to Select Excel File</span>
-                        <p className="text-slate-400 text-[11px]">Supports .xlsx and .xls spreadsheets</p>
+                        <span className="font-bold text-sm text-white">Click to Select Excel or CSV File</span>
+                        <p className="text-slate-400 text-[11px]">Supports .xlsx, .xls, and .csv files</p>
                       </div>
                     </label>
                   </div>
@@ -1966,6 +2017,58 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
                 >
                   Clear Selection
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Skipped Duplicate Parties Summary Notification Banner */}
+          {skippedDuplicateSummary && skippedDuplicateSummary.skipped.length > 0 && (
+            <div className="bg-amber-500/15 border-b border-amber-400/40 px-4 py-3 text-xs space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start space-x-2 text-amber-100">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold text-amber-200">
+                      {skippedDuplicateSummary.sourceLabel}: Skipped {skippedDuplicateSummary.skipped.length} Duplicate Party{' '}
+                      {skippedDuplicateSummary.skipped.length === 1 ? 'Entry' : 'Entries'}
+                      {skippedDuplicateSummary.addedCount > 0 && (
+                        <span className="ml-2 text-emerald-300 font-bold">
+                          (✓ {skippedDuplicateSummary.addedCount} Added)
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-amber-100/85 mt-0.5">
+                      Each skipped entry matched both an existing <strong className="text-white">Party Name</strong> and <strong className="text-white">Marketing Person / Sales Officer</strong>. Parties with the same name under a different Marketing Person are still allowed.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSkippedDuplicateSummary(null)}
+                  className="text-amber-300 hover:text-white p-1 rounded-lg hover:bg-amber-500/20 cursor-pointer shrink-0"
+                  title="Dismiss duplicate summary"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pl-6 max-h-24 overflow-y-auto">
+                {skippedDuplicateSummary.skipped.slice(0, 12).map((item, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#061520]/85 border border-amber-400/35 text-[11px] text-amber-100"
+                  >
+                    <strong className="text-white">{item.incoming.name}</strong>
+                    <span className="text-amber-300">• {item.marketingPersonLabel}</span>
+                    {item.matchType === 'in_batch' && (
+                      <span className="text-[10px] text-slate-400">(duplicate row in file)</span>
+                    )}
+                  </span>
+                ))}
+                {skippedDuplicateSummary.skipped.length > 12 && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-500/20 text-[11px] font-bold text-amber-200">
+                    +{skippedDuplicateSummary.skipped.length - 12} more skipped
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -3058,137 +3161,6 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
         </div>
       )}
 
-      {/* Duplicate Conflict on Manual Party Creation */}
-      {createDuplicateConflict && (
-        <div className="fixed inset-0 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] max-w-2xl w-full p-6 space-y-5 border border-cyan-400/35 animate-in fade-in zoom-in-95 duration-150 text-white">
-            <div className="flex items-start space-x-3">
-              <div className="p-3 bg-amber-500/20 text-amber-300 border border-amber-400/35 rounded-xl shrink-0">
-                <AlertTriangle className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  Duplicate Customer Detected: Who is correct?
-                </h3>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  A customer with the exact same <strong className="text-white">Party Name</strong>, <strong className="text-white">Address</strong>, and <strong className="text-white">Salesperson</strong> already exists in your directory.
-                </p>
-              </div>
-            </div>
-
-            {/* Side-by-Side Comparison */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              {/* Existing Card */}
-              <div className="p-4 cyber-glass-subcard rounded-xl border border-cyan-400/30 space-y-2">
-                <div className="flex items-center justify-between pb-1.5 border-b border-cyan-500/20">
-                  <span className="font-bold text-cyan-200 uppercase tracking-wide text-[11px]">Existing Record in Directory</span>
-                  <span className="px-2 py-0.5 bg-[#061520] text-cyan-300 rounded text-[10px] font-bold">In System</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 text-[10px] uppercase font-bold block">Party Name</span>
-                  <span className="font-bold text-white text-sm">{createDuplicateConflict.existing.name}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 text-[10px] uppercase font-bold block">Address</span>
-                  <span className="font-semibold text-slate-200">{createDuplicateConflict.existing.address || '(No Address)'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 text-[10px] uppercase font-bold block">Salesperson</span>
-                  <span className="font-semibold text-slate-200">{createDuplicateConflict.existing.salespersonName || '(None)'}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-cyan-500/20">
-                  <div>
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Phone</span>
-                    <span className="text-slate-200">{createDuplicateConflict.existing.phone || '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 text-[10px] uppercase font-bold block">Opening Balance</span>
-                    <span className="font-bold text-emerald-300">৳{Number(createDuplicateConflict.existing.openingBalance || 0).toLocaleString('en-IN')}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* New Input Card */}
-              <div className="p-4 bg-amber-500/15 rounded-xl border border-amber-400/35 space-y-2">
-                <div className="flex items-center justify-between pb-1.5 border-b border-amber-400/25">
-                  <span className="font-bold text-amber-200 uppercase tracking-wide text-[11px]">New Entry Just Entered</span>
-                  <span className="px-2 py-0.5 bg-amber-500/30 text-amber-200 rounded text-[10px] font-bold">New Input</span>
-                </div>
-                <div>
-                  <span className="text-amber-200/70 text-[10px] uppercase font-bold block">Party Name</span>
-                  <span className="font-bold text-white text-sm">{createDuplicateConflict.newParty.name}</span>
-                </div>
-                <div>
-                  <span className="text-amber-200/70 text-[10px] uppercase font-bold block">Address</span>
-                  <span className="font-semibold text-slate-200">{createDuplicateConflict.newParty.address || '(No Address)'}</span>
-                </div>
-                <div>
-                  <span className="text-amber-200/70 text-[10px] uppercase font-bold block">Salesperson</span>
-                  <span className="font-semibold text-slate-200">{createDuplicateConflict.newParty.salespersonName || '(None)'}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-amber-400/25">
-                  <div>
-                    <span className="text-amber-200/70 text-[10px] uppercase font-bold block">Phone</span>
-                    <span className="text-slate-200">{createDuplicateConflict.newParty.phone || '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-amber-200/70 text-[10px] uppercase font-bold block">Opening Balance</span>
-                    <span className="font-bold text-amber-300">৳{Number(createDuplicateConflict.newParty.openingBalance || 0).toLocaleString('en-IN')}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Decision Buttons */}
-            <div className="pt-3 border-t border-cyan-500/20 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateDuplicateConflict(null);
-                  setToastNotification('Keep existing: New duplicate entry was cancelled.');
-                }}
-                className="px-4 py-2 bg-[#0b2334] hover:bg-[#11334b] text-slate-200 border border-cyan-500/25 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-              >
-                Keep Existing Customer
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const targetId = createDuplicateConflict.existing.id;
-                  const overwrittenParty: Party = {
-                    ...createDuplicateConflict.newParty,
-                    id: targetId
-                  };
-                  setParties((prev) => prev.map((p) => (p.id === targetId ? overwrittenParty : p)));
-                  setCreateDuplicateConflict(null);
-                  setIsAddingNew(false);
-                  setNewParty({ name: '', address: '', phone: '', salesmanCode: '', salespersonName: '', openingBalance: '' });
-                  setToastNotification(`Customer "${overwrittenParty.name}" overwritten with new details.`);
-                }}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                Overwrite Existing Customer
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setParties((prev) => [...prev, createDuplicateConflict.newParty]);
-                  setCreateDuplicateConflict(null);
-                  setIsAddingNew(false);
-                  setNewParty({ name: '', address: '', phone: '', salesmanCode: '', salespersonName: '', openingBalance: '' });
-                  setToastNotification(`Customer "${createDuplicateConflict.newParty.name}" added as separate entry.`);
-                }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                Add as Separate Customer Anyway
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Similar Salesperson Detection Prompt on Excel Import */}
       {pendingSimilarSalespersons && (
         <div className="fixed inset-0 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -3252,85 +3224,6 @@ export const PartyDirectory: React.FC<PartyDirectoryProps> = ({
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Auto-Correct to Directory Personnel</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Duplicate Parties Conflict Review Modal on Excel Import */}
-      {pendingImportDuplicates && (
-        <div className="fixed inset-0 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] max-w-3xl w-full p-6 space-y-4 border border-cyan-400/35 animate-in fade-in zoom-in-95 duration-150 text-white">
-            <div className="flex items-start space-x-3">
-              <div className="p-3 bg-amber-500/20 text-amber-300 border border-amber-400/35 rounded-xl shrink-0">
-                <AlertTriangle className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  Duplicate Customer(s) Found in Excel Import ({pendingImportDuplicates.duplicates.length} Matches)
-                </h3>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  The customer(s) below share identical <strong className="text-white">Party Name</strong>, <strong className="text-white">Address</strong>, and <strong className="text-white">Salesperson</strong> with existing directory records. Who is correct?
-                </p>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto border border-cyan-500/25 rounded-xl max-h-72">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#0c2638] text-cyan-200 font-bold border-b border-cyan-500/30">
-                  <tr>
-                    <th className="p-2.5">Party Name & Address</th>
-                    <th className="p-2.5">Salesperson</th>
-                    <th className="p-2.5">Existing Directory Record</th>
-                    <th className="p-2.5">Excel File Record</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-cyan-500/15 text-slate-200">
-                  {pendingImportDuplicates.duplicates.map((d, idx) => (
-                    <tr key={idx} className="hover:bg-cyan-500/[0.06]">
-                      <td className="p-2.5">
-                        <div className="font-bold text-white">{d.imported.name}</div>
-                        <div className="text-[11px] text-slate-400">{d.imported.address || '(No Address)'}</div>
-                      </td>
-                      <td className="p-2.5 font-medium text-slate-200">
-                        {d.imported.salespersonName || '(None)'}
-                      </td>
-                      <td className="p-2.5 text-slate-300 bg-[#0b2334]/40">
-                        <div>Phone: {d.existing.phone || '-'}</div>
-                        <div>Op. Bal: ৳{Number(d.existing.openingBalance || 0).toLocaleString('en-IN')}</div>
-                      </td>
-                      <td className="p-2.5 text-amber-200 bg-amber-500/10 font-semibold">
-                        <div>Phone: {d.imported.phone || '-'}</div>
-                        <div>Op. Bal: ৳{Number(d.imported.openingBalance || 0).toLocaleString('en-IN')}</div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="pt-3 border-t border-cyan-500/20 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleResolveDuplicatesKeepExisting}
-                className="px-4 py-2 bg-[#0b2334] hover:bg-[#11334b] text-slate-200 border border-cyan-500/25 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-              >
-                Keep Existing (Skip Duplicates)
-              </button>
-              <button
-                type="button"
-                onClick={handleResolveDuplicatesOverwrite}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                Overwrite Existing with Excel
-              </button>
-              <button
-                type="button"
-                onClick={handleResolveDuplicatesAddAll}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                Import All as Separate Duplicates
               </button>
             </div>
           </div>

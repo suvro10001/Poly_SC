@@ -3,7 +3,7 @@ import { StoredBill, Item, Party, Salesperson, BranchLocation, CompanyDetails, A
 import { isSuperAdminOrAgm, isStrictSuperAdmin, isAccountsAdmin, isAnyAdmin, filterBranchesForUser, filterSalespersonsByBranch, billMatchesBranch, cleanBranchName, getUserLoginFilters } from '../utils/branchAccess';
 import { parseDateToISO, formatDateDDMMYY, getTodayISO } from '../utils/dateUtils';
 import { categorizeCableItem, getAllCategories } from '../utils/categoryHelper';
-import { matchesFlexibleSearch, getCategorySerialRank } from '../utils/searchHelper';
+import { matchesItemSearch, getCategorySerialRank } from '../utils/searchHelper';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
 import { StandardPeriodFilterBar } from './StandardPeriodFilterBar';
 import { StandardPeriodPreset, calculatePeriodDates } from '../utils/standardPeriodHelper';
@@ -304,9 +304,7 @@ export const SalesReportItemView: React.FC<SalesReportItemViewProps> = ({
 
     // Search query filter
     if (searchQuery.trim()) {
-      list = list.filter((i) =>
-        matchesFlexibleSearch(`${i.itemName} ${i.category || ''}`, searchQuery)
-      );
+      list = list.filter((i) => matchesItemSearch(i, searchQuery));
     }
 
     // Sort (when searching items, group/order strictly by user's configured category list order first)

@@ -20,7 +20,7 @@ import {
   FileText
 } from 'lucide-react';
 import { categorizeCableItem, getAllCategories, getCategoryNumbers, saveCustomCategory } from '../utils/categoryHelper';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
 import { defaultItems } from '../data/defaultData';
 import { syncSpecialItemRatesWithBaseItems } from '../utils/stockHelper';
 import { buildDeterministicItemId, syncActiveSnapshotWithCatalogItems } from '../utils/priceCircularHelper';
@@ -723,12 +723,10 @@ export const BulkItemUploadModal: React.FC<BulkItemUploadModalProps> = ({
       if (previewFilter === 'unchanged' && r.action !== 'unchanged') return false;
       if (previewSearch.trim()) {
         const q = previewSearch.trim();
-        return (
-          matchesFlexibleSearch(
-            `${r.name} ${r.category || ''} ${r.sizeSpec || ''} ${r.existingItem?.name || ''}`,
-            q,
-            `${r.code || ''} ${r.existingItem?.category || ''}`
-          )
+        return matchesItemSearch(
+          r,
+          q,
+          `${r.existingItem?.name || ''} ${r.existingItem?.category || ''}`
         );
       }
       return true;
@@ -1874,9 +1872,7 @@ const SearchableCatalogItemPicker: React.FC<SearchableCatalogItemPickerProps> = 
   const groupedFiltered = useMemo(() => {
     const q = query.trim();
     const matches = q
-      ? catalog.filter((it) =>
-          matchesFlexibleSearch(`${it.name || ''} ${it.category || ''} ${it.sizeSpec || ''}`, q, `${it.code || ''}`)
-        )
+      ? catalog.filter((it) => matchesItemSearch(it, q))
       : catalog;
     const orderedSlice = groupItemsByCategoryOrder(matches, categoryOrder).orderedItems.slice(0, 80);
     return groupItemsByCategoryOrder(orderedSlice, categoryOrder);

@@ -1780,10 +1780,41 @@ export function filterConveyancesForUser(
   const cleanUserBranch = cleanBranchName(userBranchName || '').toLowerCase();
   const adminBranches = userIsAdmin ? getAdminBranches(user, branches, salespersons) : [];
 
+  const normalizeBrId = (val?: string | null) => {
+    const low = String(val || '').trim().toLowerCase();
+    return low === 'branch-main' ? 'branch-1' : low;
+  };
+
   return conveyances.filter((c) => {
     if (!c) return false;
-    const cBranchId = (c.branchId || '').trim().toLowerCase();
-    const cBranchName = cleanBranchName(c.branchName || '').trim().toLowerCase();
+    const spId = (c.salespersonId || '').trim();
+    const spCode = (c.salesmanCode || '').trim().toLowerCase();
+    const spName = (c.salespersonName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const spMatched =
+      (spId ? salespersons.find((s) => s.id === spId) : undefined) ||
+      (spCode ? salespersons.find((s) => (s.code || '').trim().toLowerCase() === spCode) : undefined) ||
+      (spName ? salespersons.find((s) => (s.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === spName) : undefined);
+
+    const spBranchId = normalizeBrId(spMatched?.branchId);
+    const spBranchName = cleanBranchName(spMatched?.branchName || '').trim().toLowerCase();
+    const hasSpBranch =
+      Boolean(spBranchId && spBranchId !== 'all') ||
+      Boolean(spBranchName && !/^all(\s+sales|\s+assigned)?(\s+cent|$)/i.test(spBranchName));
+
+    const spBranchObj = hasSpBranch
+      ? branches.find(
+          (b) =>
+            (spBranchId && spBranchId !== 'all' && normalizeBrId(b.id) === spBranchId) ||
+            (spBranchName && cleanBranchName(b.name).trim().toLowerCase() === spBranchName)
+        )
+      : undefined;
+
+    const cBranchId = hasSpBranch
+      ? (normalizeBrId(spBranchObj?.id) || spBranchId)
+      : normalizeBrId(c.branchId);
+    const cBranchName = hasSpBranch
+      ? cleanBranchName(spBranchObj?.name || spBranchName || '').trim().toLowerCase()
+      : cleanBranchName(c.branchName || '').trim().toLowerCase();
 
     // Check if branch matches user's scope
     let branchMatches = false;

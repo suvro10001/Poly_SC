@@ -7,7 +7,7 @@ import { ItemPricePrintPreviewModal } from './ItemPricePrintPreviewModal';
 import { syncSpecialItemRatesWithBaseItems } from '../utils/stockHelper';
 import { getNextMonotonicSnapshotIso, getPriceListSnapshots, savePriceListSnapshots, toCompactSnapshotItems } from '../utils/priceCircularHelper';
 import { safeSetStorageItem } from '../utils/indexedDbStorage';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 
 interface ManualPriceUpdateViewProps {
@@ -184,8 +184,11 @@ export const ManualPriceUpdateView: React.FC<ManualPriceUpdateViewProps> = ({
       }
       if (searchQuery.trim()) {
         const curName = updatedNames[item.id] ?? baselineNamesMap[item.id] ?? item.name ?? '';
-        const target = `${curName} ${item.sizeSpec || ''} ${item.category || ''}`;
-        return matchesFlexibleSearch(target, searchQuery.trim(), item.code || '');
+        const curRate = updatedRates[item.id] ?? item.rate;
+        return (
+          matchesItemSearch({ ...item, name: curName, rate: curRate }, searchQuery.trim()) ||
+          matchesItemSearch(item, searchQuery.trim())
+        );
       }
       return true;
     });

@@ -42,6 +42,16 @@ import {
 } from './components/BankAndAccountDirectory';
 import { computeBranchRunningBillNo, findHeadOfficeBranch, withHeadOfficeForAdmin } from './utils/salesCenterHelper';
 import { checkCanTakeEntry, isOnline, useConnectivityStatus, triggerOfflineWarning } from './utils/cloudConnection';
+import {
+  getConfiguredLocalServerUrl,
+  getLocalServerStatusSnapshot,
+  localServerPullState,
+  localServerPushSync,
+  localServerPushDelete,
+  localServerPushRestore,
+  localServerFetch,
+  startLocalServerHealthMonitor
+} from './utils/localServerRouter';
 import { Sidebar } from './components/Sidebar';
 import { ChromeTabBar, ChromeTabItem, getTabMeta } from './components/ChromeTabBar';
 export type ApprovedHubSubTab = 'sales_approved' | 'conveyance_approved' | 'expense_approved';
@@ -86,6 +96,11 @@ const ApproveExpenseHub = React.lazy(viewModuleLoaders.approved_menu);
 
 import { getItemFactoryImportQty } from './utils/stockHelper';
 import { autoFixBillLineItemWithMasterCatalog } from './utils/itemMatcher';
+import {
+  sanitizeBillPartyAndAddress,
+  findCompositeDuplicateParty,
+  partitionPartiesByCompositeDuplicate
+} from './utils/partyDeduplication';
 import {
   cleanCategoryLabel,
   getAllCategories,
@@ -1616,7 +1631,7 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || BYPASS_LOGIN_FOR_DEV) return;
     const curUsername = (currentUser.username || '').toLowerCase().trim();
-    if (curUsername === 'suvroadmin') return; // root master super admin
+    if (curUsername === 'suvroadmin' || (currentUser.isSuperAdmin && !currentUser.salespersonCode)) return; // root master super admin
 
     const curCode = (currentUser.salespersonCode || '').toLowerCase().trim();
     const curId = ((currentUser as any).id || '').toLowerCase().trim();
@@ -1654,6 +1669,7 @@ export default function App() {
     const newInCharge = Boolean(matchedSp.isInCharge);
     const newBranchId = matchedSp.branchId;
     const newBranchName = matchedSp.branchName;
+    const newAllowedMenus = matchedSp.allowedMenus;
 
     if (
       currentUser.role !== newSystemRole ||
@@ -1662,7 +1678,8 @@ export default function App() {
       currentUser.name !== newName ||
       Boolean(currentUser.isInCharge) !== newInCharge ||
       currentUser.branchId !== newBranchId ||
-      currentUser.branchName !== newBranchName
+      currentUser.branchName !== newBranchName ||
+      JSON.stringify(currentUser.allowedMenus || []) !== JSON.stringify(newAllowedMenus || [])
     ) {
       const syncedUser: AuthUser = {
         ...currentUser,
@@ -1672,7 +1689,8 @@ export default function App() {
         name: newName,
         isInCharge: newInCharge,
         branchId: newBranchId,
-        branchName: newBranchName
+        branchName: newBranchName,
+        allowedMenus: newAllowedMenus
       };
       try {
         localStorage.setItem('app_current_user', JSON.stringify(syncedUser));
@@ -2656,8 +2674,23 @@ export default function App() {
               if (Array.isArray(p)) p.forEach((id: string) => trashedIds.add(String(id)));
             }
           } catch {}
+          const activeSnapItemIds = new Set<string>();
+          try {
+            const snaps = getPriceListSnapshots();
+            const actSnap = snaps.find((s) => s.isActive) || snaps[snaps.length - 1];
+            if (actSnap && Array.isArray(actSnap.items)) {
+              actSnap.items.forEach((si: any) => {
+                if (si?.id) activeSnapItemIds.add(String(si.id));
+              });
+            }
+          } catch {}
           const valid = sanitizeAndDeduplicateItems(
-            cachedItems.filter((i: any) => i && i.id && !isGloballyDeletedId(i.id) && !trashedIds.has(String(i.id)))
+            cachedItems.filter((i: any) => {
+              if (!i || !i.id) return false;
+              const strId = String(i.id);
+              if (activeSnapItemIds.has(strId)) return true;
+              return !isGloballyDeletedId(strId) && !trashedIds.has(strId);
+            })
           );
           const reconciledValid = reconcileCatalogItemsWithActiveSnapshot(valid, getPriceListSnapshots()).items;
           if (reconciledValid.length > 0 && (isIdbItemsAuthoritative || !hasLocalItemsKey)) {
@@ -2845,6 +2878,59 @@ export default function App() {
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const localSliceModifiedAtRef = useRef<Record<string, number>>({});
   const recentlyCreatedLocalIdsRef = useRef<Map<string, number>>(new Map());
+  const restoreEpochRef = useRef<number>(
+    typeof window !== 'undefined' ? (Number(localStorage.getItem('polycables_restore_epoch') || 0) || 0) : 0
+  );
+  const dirtyBillIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        if (typeof window !== 'undefined') {
+          const raw = localStorage.getItem('polycables_dirty_bill_ids');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return new Set(parsed.map((x: any) => String(x)).filter(Boolean));
+          }
+        }
+      } catch {}
+      return new Set<string>();
+    })()
+  );
+  const persistDirtyBillIds = useCallback(() => {
+    try {
+      localStorage.setItem('polycables_dirty_bill_ids', JSON.stringify(Array.from(dirtyBillIdsRef.current)));
+    } catch {}
+  }, []);
+  const markBillsDirty = useCallback((ids: string[]) => {
+    const now = Date.now();
+    let changed = false;
+    for (const rawId of ids) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      recentlyCreatedLocalIdsRef.current.set(id, now);
+      if (!dirtyBillIdsRef.current.has(id)) {
+        dirtyBillIdsRef.current.add(id);
+        changed = true;
+      }
+    }
+    if (changed) persistDirtyBillIds();
+  }, [persistDirtyBillIds]);
+  const clearDirtyBillIds = useCallback((ids?: string[]) => {
+    if (!ids) {
+      if (dirtyBillIdsRef.current.size > 0) {
+        dirtyBillIdsRef.current.clear();
+        persistDirtyBillIds();
+      }
+      return;
+    }
+    let changed = false;
+    for (const rawId of ids) {
+      const id = String(rawId || '').trim();
+      if (id && dirtyBillIdsRef.current.delete(id)) {
+        changed = true;
+      }
+    }
+    if (changed) persistDirtyBillIds();
+  }, [persistDirtyBillIds]);
   const initialPersistSkippedRef = useRef<Set<string>>(new Set());
   const lastSyncedSliceInitRef = useRef(false);
   const lastSyncedSliceJsonRef = useRef<Record<string, string>>({});
@@ -2900,7 +2986,11 @@ export default function App() {
     'factoryImports', 'stockReturns', 'deliveryChallans', 'colorExchanges',
     'expenses', 'conveyances', 'collections', 'bankDeposits', 'branches',
     'requisitions', 'closings', 'company', 'header', 'bankList', 'accountList',
-    'orderedCategories', 'customCategories', 'deletedCategories', 'deletedAutoDeposits', 'priceSnapshots'
+    'orderedCategories', 'customCategories', 'deletedCategories', 'categoryNumbers',
+    'deletedAutoDeposits', 'priceSnapshots', 'expenseCategories',
+    'salespersonTargets', 'salesCenterTargets', 'allowanceSettings',
+    'designationAllowanceSettings', 'requisitionCounters', 'userMenuPermissions',
+    'deletedSnapshotIds'
   ]);
   const quotaExhaustedRef = useRef(isFirestoreQuotaExhausted());
   const FIRESTORE_SYNC_DEBOUNCE_MS = 1500;
@@ -2914,6 +3004,8 @@ export default function App() {
   const lastFirestoreDeletedIdsJsonRef = useRef<string>('');
   const lastFirestorePullAtRef = useRef<number>(0);
   const lastServerVersionRef = useRef<number>(0);
+  const deferredCatchupTimerRef = useRef<any>(null);
+  const scheduleDeferredCatchupRef = useRef<() => void>(() => {});
   const noteServerVersion = useCallback((ver: any) => {
     const n = Number(ver || 0);
     if (isFinite(n) && n > lastServerVersionRef.current) {
@@ -3015,6 +3107,24 @@ export default function App() {
 
     isFlushingServerRetryRef.current = true;
     try {
+      const configuredLs = getConfiguredLocalServerUrl();
+      if (configuredLs) {
+        const lsPush = await localServerPushSync(clientSyncIdRef.current, q.patch);
+        if (lsPush.ok) {
+          if (lsPush.version) noteServerVersion(lsPush.version);
+          if (configuredLs !== window.location.origin) {
+            fetch('/api/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clientId: clientSyncIdRef.current, patch: q.patch })
+            }).catch(() => {});
+          }
+          if (serverSyncRetryQueueRef.current.queuedAt <= q.queuedAt) {
+            clearServerSyncRetryQueue();
+          }
+          return true;
+        }
+      }
       const res = await fetch('/api/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3583,6 +3693,9 @@ export default function App() {
 
     const enrichedSlice = {
       ...cleanDataSlice,
+      ...(restoreEpochRef.current > 0 && !cleanDataSlice._restoreEpoch
+        ? { _restoreEpoch: restoreEpochRef.current }
+        : {}),
       ...((Array.isArray(cleanDataSlice.deletedEntityIds) && cleanDataSlice.deletedEntityIds.length > 0) ||
           cleanDataSlice._replaceStoredBills ||
           cleanDataSlice._forceEmpty
@@ -3642,34 +3755,83 @@ export default function App() {
 
       resolveDeletedIds(dataToSync);
 
-      // 2. Sync immediately to Backend Real-Time Sync Hub (/api/sync -> atomic disk state + SSE broadcast)
-      //    If /api/sync fails or is unreachable, queue patch durably in Tier-3 retry queue + local IndexedDB/localStorage.
-      fetch('/api/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientId: clientSyncIdRef.current,
-          patch: dataToSync
-        })
-      })
-        .then(async (res) => {
-          if (!res.ok) {
-            throw new Error(`Sync server responded with ${res.status}`);
-          }
-          try {
-            const resJson = await res.json();
-            if (resJson?.version) {
-              noteServerVersion(resJson.version);
+      // 2. Route write to Configured Local Server PC FIRST (fast 2.5s timeout),
+      //    falling back seamlessly to origin Server Sync Hub (/api/sync) + Cloud Firestore if Local Server is off/unreachable.
+      const configuredLsUrl = getConfiguredLocalServerUrl();
+      if (configuredLsUrl) {
+        localServerPushSync(clientSyncIdRef.current, dataToSync)
+          .then((lsRes) => {
+            if (lsRes.ok) {
+              if (lsRes.version) noteServerVersion(lsRes.version);
+              // Keep origin hub mirrored in background when cross-origin
+              if (configuredLsUrl !== window.location.origin) {
+                fetch('/api/sync', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    clientId: clientSyncIdRef.current,
+                    patch: dataToSync
+                  })
+                }).catch(() => {});
+              }
+              options?.onSuccess?.();
+              return;
             }
-          } catch {}
-          flushServerSyncRetryQueue();
-          options?.onSuccess?.();
+            // Local Server unreachable / timed out -> Fall back immediately to origin /api/sync + Cloud
+            return fetch('/api/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                clientId: clientSyncIdRef.current,
+                patch: dataToSync
+              })
+            })
+              .then(async (res) => {
+                if (!res.ok) throw new Error(`Sync server responded with ${res.status}`);
+                try {
+                  const resJson = await res.json();
+                  if (resJson?.version) noteServerVersion(resJson.version);
+                } catch {}
+                flushServerSyncRetryQueue();
+                options?.onSuccess?.();
+              })
+              .catch((err) => {
+                enqueueServerSyncRetry(dataToSync);
+                console.warn('[Local Server -> Cloud Fallback Sync Note]: Server hub unreachable, buffered:', err);
+                options?.onError?.(err);
+              });
+          })
+          .catch(() => {
+            enqueueServerSyncRetry(dataToSync);
+          });
+      } else {
+        fetch('/api/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientId: clientSyncIdRef.current,
+            patch: dataToSync
+          })
         })
-        .catch((err) => {
-          enqueueServerSyncRetry(dataToSync);
-          console.warn('[Instant Cloud Sync Note]: Server hub temporarily unreachable, buffered in-memory:', err);
-          options?.onError?.(err);
-        });
+          .then(async (res) => {
+            if (!res.ok) {
+              throw new Error(`Sync server responded with ${res.status}`);
+            }
+            try {
+              const resJson = await res.json();
+              if (resJson?.version) {
+                noteServerVersion(resJson.version);
+              }
+            } catch {}
+            flushServerSyncRetryQueue();
+            options?.onSuccess?.();
+          })
+          .catch((err) => {
+            enqueueServerSyncRetry(dataToSync);
+            console.warn('[Instant Cloud Sync Note]: Server hub temporarily unreachable, buffered in-memory:', err);
+            options?.onError?.(err);
+          });
+      }
 
       if (dataToSync._isRestore) {
         for (const [k, v] of Object.entries(dataToSync)) {
@@ -3947,9 +4109,15 @@ export default function App() {
     if (remoteVal === undefined || remoteVal === null) return;
     if (isRestoringFirestoreRef.current && !fromRealtimePeer) return;
     if (sliceKey && !fromRealtimePeer) {
-      if (sliceKey in pendingCloudDataRef.current || sliceKey in pendingFirestoreDataRef.current) return;
+      if (sliceKey in pendingCloudDataRef.current || sliceKey in pendingFirestoreDataRef.current) {
+        scheduleDeferredCatchupRef.current();
+        return;
+      }
       const lastLocalMod = localSliceModifiedAtRef.current[sliceKey] || 0;
-      if (Date.now() - lastLocalMod < 2000) return;
+      if (Date.now() - lastLocalMod < 2000) {
+        scheduleDeferredCatchupRef.current();
+        return;
+      }
     }
     try {
       const allowEmptyItems = sliceKey === 'items' && localStorage.getItem('polycables_items_cleared') === 'true';
@@ -3958,6 +4126,9 @@ export default function App() {
         (sliceKey === 'bankList' ||
           sliceKey === 'accountList' ||
           sliceKey === 'deletedAutoDeposits' ||
+          sliceKey === 'orderedCategories' ||
+          sliceKey === 'customCategories' ||
+          sliceKey === 'deletedCategories' ||
           remoteVal.some((x: any) => typeof x === 'string' || typeof x === 'number'));
 
       // Guard: empty remote array or empty object must NEVER wipe active local user data (unless items were explicitly cleared or primitive list intentionally updated by peer)!
@@ -4039,6 +4210,17 @@ export default function App() {
           return isNaN(ms) ? 0 : ms;
         };
 
+        const activeSnapItemIds = new Set<string>();
+        if (sliceKey === 'items') {
+          try {
+            const snaps = getPriceListSnapshots();
+            const actSnap = snaps.find((s) => s.isActive) || snaps[snaps.length - 1];
+            if (actSnap && Array.isArray(actSnap.items)) {
+              actSnap.items.forEach((si: any) => { if (si?.id) activeSnapItemIds.add(String(si.id)); });
+            }
+          } catch {}
+        }
+
         // The cloud database merges with local data; newer timestamp wins cleanly (when authoritativeReplace is true, stale un-synced local records are dropped)
         const idMap = new Map<string, any>();
         remoteVal.forEach((item: any) => {
@@ -4046,7 +4228,8 @@ export default function App() {
           const id = item.id || item.billNo || item.mrNo || item.challanNo || item.code || item.name;
           if (!id) return;
           const strId = String(id);
-          if (isGloballyDeletedId(strId) || (sliceKey === 'items' && trashedItemIds.has(strId))) {
+          const isExemptActiveSnap = sliceKey === 'items' && activeSnapItemIds.has(strId);
+          if (!isExemptActiveSnap && (isGloballyDeletedId(strId) || (sliceKey === 'items' && trashedItemIds.has(strId)))) {
             return;
           }
           const localItem = localMap.get(strId);
@@ -4066,14 +4249,15 @@ export default function App() {
         });
 
         const nowMs = Date.now();
-        // Keep local records that have NOT been globally deleted (if authoritativeReplace, only preserve records created locally in the last 10s)
+        // Keep local records that have NOT been globally deleted (if authoritativeReplace, preserve records created/edited locally in the last 120s)
         localMap.forEach((localItem, id) => {
-          if (idMap.has(id) || isGloballyDeletedId(id) || (sliceKey === 'items' && trashedItemIds.has(id))) {
+          const isExemptActiveSnap = sliceKey === 'items' && activeSnapItemIds.has(id);
+          if (idMap.has(id) || (!isExemptActiveSnap && (isGloballyDeletedId(id) || (sliceKey === 'items' && trashedItemIds.has(id))))) {
             return;
           }
           if (authoritativeReplace) {
             const createdRecentlyTs = recentlyCreatedLocalIdsRef.current.get(id) || 0;
-            if (nowMs - createdRecentlyTs < 10000) {
+            if (nowMs - createdRecentlyTs < 120000 || isExemptActiveSnap) {
               idMap.set(id, localItem);
             }
           } else {
@@ -4084,8 +4268,9 @@ export default function App() {
         finalVal = Array.from(idMap.values()).filter((it: any) => {
           if (!it) return false;
           const itId = String(it.id || it.billNo || it.mrNo || it.challanNo || '');
-          if (itId && isGloballyDeletedId(itId)) return false;
-          if (sliceKey === 'items' && itId && trashedItemIds.has(itId)) return false;
+          const isExemptActiveSnap = sliceKey === 'items' && itId && activeSnapItemIds.has(itId);
+          if (!isExemptActiveSnap && itId && isGloballyDeletedId(itId)) return false;
+          if (!isExemptActiveSnap && sliceKey === 'items' && itId && trashedItemIds.has(itId)) return false;
           return true;
         });
         if (sliceKey === 'items' && Array.isArray(finalVal)) {
@@ -4344,11 +4529,26 @@ export default function App() {
       data.restoredEntityIds.forEach((x: any) => restoreSet.add(String(x).toLowerCase().trim()));
     }
 
+    const incomingEpoch = Number(data._restoreEpoch || 0);
+    const localEpoch = restoreEpochRef.current || 0;
+    if (localEpoch > 0 && !data._isRestore && !data._forceClear && incomingEpoch < localEpoch) {
+      setIsCloudBillsLoading(false);
+      return;
+    }
+    if (incomingEpoch > localEpoch) {
+      restoreEpochRef.current = incomingEpoch;
+      lastRestoreTimestampRef.current = Date.now();
+      try {
+        localStorage.setItem('polycables_restore_epoch', String(incomingEpoch));
+        localStorage.setItem('polycables_last_restore_time', String(lastRestoreTimestampRef.current));
+      } catch {}
+    }
+
     const inRestoreGraceWindow =
       isRestoringFirestoreRef.current ||
-      (lastRestoreTimestampRef.current > 0 && Date.now() - lastRestoreTimestampRef.current < 4000);
+      (lastRestoreTimestampRef.current > 0 && Date.now() - lastRestoreTimestampRef.current < 15000);
 
-    // 2. Process deletedEntityIds tombstones (skip passive snapshots only during active 4s local restore burst)
+    // 2. Process deletedEntityIds tombstones (skip passive snapshots only during active 15s local restore burst)
     if (Array.isArray(data.deletedEntityIds) && data.deletedEntityIds.length > 0 && (!inRestoreGraceWindow || data._isDeleteOperation || fromRealtimePeer)) {
       const cleanDeleted = data.deletedEntityIds.filter(
         (id: any) => !restoreSet.has(String(id).toLowerCase().trim()) && !isRecentlyRestoredId(id)
@@ -4364,10 +4564,15 @@ export default function App() {
 
     if (data.storedBills && Array.isArray(data.storedBills)) {
       const lastLocalBillMod = localSliceModifiedAtRef.current.storedBills || 0;
-      const canApplyBills = fromRealtimePeer || (!('storedBills' in pendingCloudDataRef.current) && Date.now() - lastLocalBillMod >= 3000);
-      if (canApplyBills) {
+      const canApplyBills =
+        Boolean(data._isRestore) ||
+        fromRealtimePeer ||
+        (!('storedBills' in pendingCloudDataRef.current) && Date.now() - lastLocalBillMod >= 3000);
+      if (!canApplyBills) {
+        scheduleDeferredCatchupRef.current();
+      } else {
         const cloudBills = deduplicateBills(data.storedBills).filter((b) => b && b.id && !isGloballyDeletedId(b.id));
-        if (cloudBills.length === 0 && storedBillsRef.current.length > 0 && !data._forceEmpty && !authoritativeCloud) {
+        if (cloudBills.length === 0 && storedBillsRef.current.length > 0 && !data._forceEmpty && !authoritativeCloud && !data._isRestore) {
           console.warn('Guarded storedBills from being wiped by empty remote array.');
         } else {
           setStoredBills((prev) => {
@@ -4384,6 +4589,13 @@ export default function App() {
                 });
               }
             });
+
+            const dirtyOrPendingBillIds = new Set<string>([
+              ...Array.from(dirtyBillIdsRef.current),
+              ...Array.from(pendingFirestoreBillUpsertsRef.current.keys()),
+              ...(firestoreRetryQueueRef.current.updatedBillIds || [])
+            ]);
+            const nowMsForBills = Date.now();
 
             // Single Source of Truth: Populate billMap strictly from authoritative cloudBills
             const billMap = new Map<string, StoredBill>();
@@ -4407,7 +4619,17 @@ export default function App() {
               };
               const existingTime = parseTime((existing as any)?.updatedAt) || parseTime((existing?.header as any)?.updatedAt) || parseTime(existing?.savedAt);
               const remoteTime = parseTime((cb as any)?.updatedAt) || parseTime((cb?.header as any)?.updatedAt) || parseTime(cb?.savedAt);
-              const isLocalNewer = Boolean(!authoritativeCloud && existing && !(fromRealtimePeer && remoteTime === 0) && (!remoteTime || (existingTime && existingTime > remoteTime)));
+              const createdRecentlyTs = recentlyCreatedLocalIdsRef.current.get(String(cb.id)) || 0;
+              const isLocallyDirty =
+                !data._isRestore &&
+                Boolean(existing) &&
+                (dirtyOrPendingBillIds.has(String(cb.id)) || nowMsForBills - createdRecentlyTs < 120000);
+              const isLocalNewer = Boolean(
+                existing &&
+                  (isLocallyDirty
+                    ? existingTime >= remoteTime
+                    : !authoritativeCloud && !(fromRealtimePeer && remoteTime === 0) && (!remoteTime || (existingTime && existingTime > remoteTime)))
+              );
 
               const winner = isLocalNewer && existing ? existing : cb;
               const merged = {
@@ -4427,18 +4649,18 @@ export default function App() {
               billMap.set(cb.id, merged as StoredBill);
             });
 
-            // When authoritativeCloud is true (direct Firestore state), do not resurrect stale local/IDB bills not in cloud (except locally created in last 10s)
-            if (authoritativeCloud && !fromRealtimePeer) {
-              const nowMs = Date.now();
+            // When authoritativeCloud is true (direct Firestore state), retain any locally dirty/pending/recent bills (120s) so unsynced saves never vanish
+            if (authoritativeCloud && !fromRealtimePeer && !data._isRestore) {
               prev.forEach((b) => {
                 if (b && b.id && !billMap.has(b.id) && !isGloballyDeletedId(b.id)) {
-                  const createdTs = recentlyCreatedLocalIdsRef.current.get(b.id) || 0;
-                  if (nowMs - createdTs < 10000) {
+                  const strId = String(b.id);
+                  const createdTs = recentlyCreatedLocalIdsRef.current.get(strId) || 0;
+                  if (dirtyOrPendingBillIds.has(strId) || nowMsForBills - createdTs < 120000) {
                     billMap.set(b.id, b);
                   }
                 }
               });
-            } else if (!(fromRealtimePeer && data._replaceStoredBills)) {
+            } else if (!(fromRealtimePeer && data._replaceStoredBills) && !data._isRestore) {
               prev.forEach((b) => {
                 if (b && b.id && !billMap.has(b.id) && !isGloballyDeletedId(b.id)) {
                   billMap.set(b.id, b);
@@ -4578,8 +4800,21 @@ export default function App() {
           }
         } catch {}
 
+        const remotePriceSnapshotsRaw = Array.isArray(data.priceSnapshots)
+          ? data.priceSnapshots
+          : (Array.isArray(data.price_snapshots) ? data.price_snapshots : getPriceListSnapshots());
+        const normalizedSnapSource = normalizePriceSnapshots(remotePriceSnapshotsRaw || []);
+        const activeSnapIds = new Set<string>();
+        const activeSnapObj = normalizedSnapSource.find((s) => s.isActive) || normalizedSnapSource[normalizedSnapSource.length - 1];
+        if (activeSnapObj && Array.isArray(activeSnapObj.items)) {
+          activeSnapObj.items.forEach((si: any) => {
+            if (si?.id) activeSnapIds.add(String(si.id));
+          });
+        }
+
         let mergedItems = data.items.filter((it: any) => {
           const strId = String(it?.id || '');
+          if (strId && activeSnapIds.has(strId)) return true;
           return !isGloballyDeletedId(strId) && !trashedItemIds.has(strId);
         });
         if (data.specialItems && Array.isArray(data.specialItems)) {
@@ -4598,11 +4833,21 @@ export default function App() {
         }
 
         const {
-          items: cleanMerged,
+          items: cleanMergedPre,
           removedPseudoItemIds,
           repairedCategories,
           changed: remoteItemsRepaired
         } = repairCategoryInItemNameRecords(mergedItems);
+
+        const hasPendingLocalItems =
+          'items' in pendingCloudDataRef.current ||
+          'items' in pendingFirestoreDataRef.current ||
+          Date.now() - (localSliceModifiedAtRef.current.items || 0) < 4000;
+
+        const cleanMerged =
+          !hasPendingLocalItems && normalizedSnapSource.some((s) => s?.isActive)
+            ? reconcileCatalogItemsWithActiveSnapshot(cleanMergedPre, normalizedSnapSource).items
+            : cleanMergedPre;
 
         if (removedPseudoItemIds.length > 0) {
           removedPseudoItemIds.forEach((id) => recordDeletedEntityId(id));
@@ -4612,11 +4857,6 @@ export default function App() {
             body: JSON.stringify({ clientId: clientSyncIdRef.current, ids: removedPseudoItemIds })
           }).catch(() => {});
         }
-
-        const hasPendingLocalItems =
-          'items' in pendingCloudDataRef.current ||
-          'items' in pendingFirestoreDataRef.current ||
-          Date.now() - (localSliceModifiedAtRef.current.items || 0) < 4000;
         const prevLocalVerBeforeRemote = Number(localStorage.getItem('polycables_items_version_applied') || 0);
         const shouldReplaceItemsCatalog =
           Boolean(data._replaceItems) ||
@@ -4739,9 +4979,56 @@ export default function App() {
     if (Array.isArray(data.expenseCategories)) {
       try {
         const expCatJson = JSON.stringify(data.expenseCategories);
-        localStorage.setItem('polycables_expense_categories_v2', expCatJson);
-        localStorage.setItem('polycables_expense_categories', expCatJson);
-        window.dispatchEvent(new Event('storage'));
+        if (localStorage.getItem('polycables_expense_categories_v2') !== expCatJson) {
+          localStorage.setItem('polycables_expense_categories_v2', expCatJson);
+          localStorage.setItem('polycables_expense_categories', expCatJson);
+          window.dispatchEvent(new Event('storage'));
+          window.dispatchEvent(new CustomEvent('polycables_expense_categories_updated', { detail: data.expenseCategories }));
+        }
+      } catch {}
+    }
+    const incomingAllowanceSettings = Array.isArray(data.allowanceSettings)
+      ? data.allowanceSettings
+      : (Array.isArray(data.designationAllowanceSettings) ? data.designationAllowanceSettings : null);
+    if (incomingAllowanceSettings) {
+      try {
+        const allowJson = JSON.stringify(incomingAllowanceSettings);
+        if (localStorage.getItem('polycables_designation_allowance_settings') !== allowJson) {
+          localStorage.setItem('polycables_designation_allowance_settings', allowJson);
+          window.dispatchEvent(
+            new CustomEvent('polycables_allowance_settings_updated', {
+              detail: {
+                allowanceSettings: incomingAllowanceSettings,
+                designationAllowanceSettings: incomingAllowanceSettings
+              }
+            })
+          );
+        }
+      } catch {}
+    }
+    if (data.requisitionCounters && typeof data.requisitionCounters === 'object' && !Array.isArray(data.requisitionCounters)) {
+      try {
+        const reqCntJson = JSON.stringify(data.requisitionCounters);
+        if (localStorage.getItem('polycables_req_counters') !== reqCntJson) {
+          localStorage.setItem('polycables_req_counters', reqCntJson);
+          window.dispatchEvent(new CustomEvent('polycables_req_counters_updated', { detail: data.requisitionCounters }));
+        }
+      } catch {}
+    }
+    if (data.userMenuPermissions && typeof data.userMenuPermissions === 'object' && !Array.isArray(data.userMenuPermissions)) {
+      try {
+        const permJson = JSON.stringify(data.userMenuPermissions);
+        if (localStorage.getItem('polycables_user_menu_permissions') !== permJson) {
+          localStorage.setItem('polycables_user_menu_permissions', permJson);
+          window.dispatchEvent(new CustomEvent('polycables_user_menu_permissions_updated', { detail: data.userMenuPermissions }));
+        }
+      } catch {}
+    }
+    if (Array.isArray(data.deletedSnapshotIds)) {
+      try {
+        const existingDelSnaps: string[] = JSON.parse(localStorage.getItem('polycables_deleted_snapshot_ids') || '[]');
+        const mergedDelSnaps = Array.from(new Set([...(Array.isArray(existingDelSnaps) ? existingDelSnaps : []), ...data.deletedSnapshotIds.map(String)]));
+        localStorage.setItem('polycables_deleted_snapshot_ids', JSON.stringify(mergedDelSnaps));
       } catch {}
     }
     if (typeof data.activeEffectiveDate === 'string' && data.activeEffectiveDate.trim()) {
@@ -4832,14 +5119,20 @@ export default function App() {
 
     if (data.salespersonTargets && typeof data.salespersonTargets === 'object') {
       try {
-        localStorage.setItem('polycables_salesperson_yearly_targets', JSON.stringify(data.salespersonTargets));
-        window.dispatchEvent(new CustomEvent('polycables_targets_updated', { detail: { salespersonTargets: data.salespersonTargets } }));
+        const spTargetJson = JSON.stringify(data.salespersonTargets);
+        if (localStorage.getItem('polycables_salesperson_yearly_targets') !== spTargetJson) {
+          localStorage.setItem('polycables_salesperson_yearly_targets', spTargetJson);
+          window.dispatchEvent(new CustomEvent('polycables_targets_updated', { detail: { salespersonTargets: data.salespersonTargets } }));
+        }
       } catch {}
     }
     if (data.salesCenterTargets && typeof data.salesCenterTargets === 'object') {
       try {
-        localStorage.setItem('polycables_salescenter_yearly_targets', JSON.stringify(data.salesCenterTargets));
-        window.dispatchEvent(new CustomEvent('polycables_targets_updated', { detail: { salesCenterTargets: data.salesCenterTargets } }));
+        const scTargetJson = JSON.stringify(data.salesCenterTargets);
+        if (localStorage.getItem('polycables_salescenter_yearly_targets') !== scTargetJson) {
+          localStorage.setItem('polycables_salescenter_yearly_targets', scTargetJson);
+          window.dispatchEvent(new CustomEvent('polycables_targets_updated', { detail: { salesCenterTargets: data.salesCenterTargets } }));
+        }
       } catch {}
     }
 
@@ -4907,7 +5200,22 @@ export default function App() {
         reason === 'fallback-poll' ||
         reason === 'realtime-version-poll' ||
         reason.startsWith('sse-');
-      const res = await fetch('/api/sync', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null));
+
+      // Try configured Local Server PC first (2.5s timeout), seamlessly falling back to origin hub on failure
+      let res: any = null;
+      let itemsRes: any = null;
+      const configuredLs = getConfiguredLocalServerUrl();
+      if (configuredLs) {
+        const lsPull = await localServerPullState(2500, reason === 'startup' || reason === 'online-reconnect');
+        if (lsPull.ok && lsPull.syncRes) {
+          res = lsPull.syncRes;
+          itemsRes = lsPull.itemsRes;
+        }
+      }
+
+      if (!res) {
+        res = await fetch('/api/sync', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null));
+      }
       if (res && res.success && res.data && typeof res.data === 'object') {
         if (res.version) {
           noteServerVersion(res.version);
@@ -4924,7 +5232,9 @@ export default function App() {
           });
         }
       }
-      const itemsRes = await fetch('/api/items', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!itemsRes) {
+        itemsRes = await fetch('/api/items', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      }
       if (itemsRes?.version) {
         noteServerVersion(itemsRes.version);
       }
@@ -5007,6 +5317,63 @@ export default function App() {
           return { ok: false };
         }
 
+        // Primary Read Routing: If a Local Server PC URL is configured, query it first (fast 2.5s timeout).
+        // If Local Server is offline or unreachable, fall through automatically to Cloud Firestore without error.
+        const configuredLsUrl = getConfiguredLocalServerUrl();
+        if (configuredLsUrl) {
+          const lsRes = await localServerPullState(
+            2500,
+            reason === 'startup' || reason === 'online-reconnect' || reason === 'local-server-config'
+          );
+          if (lsRes.ok && lsRes.syncRes?.success && lsRes.syncRes?.data && typeof lsRes.syncRes.data === 'object') {
+            if (lsRes.syncRes.version) {
+              noteServerVersion(lsRes.syncRes.version);
+            }
+            const lsData = lsRes.syncRes.data;
+            const lsKeys = Object.keys(lsData).filter((k) => !k.startsWith('_'));
+            const lsHasData = lsKeys.some((k) => {
+              const v = lsData[k];
+              return Array.isArray(v) ? v.length > 0 : Boolean(v && typeof v === 'object' && Object.keys(v).length > 0);
+            });
+            if (lsData._syncProtocolVersion === 2 && (lsHasData || lsData._itemsCleared === true)) {
+              hasHydratedStoreRef.current = true;
+              isCloudAuthoritativeHydratedRef.current = true;
+              applyIncomingRemoteDataRef.current(lsData, {
+                fromRealtimePeer: false,
+                authoritativeCloud: true
+              });
+              if (lsRes.itemsRes?.success && Date.now() - (localSliceModifiedAtRef.current.items || 0) >= 2000) {
+                const srvItems = Array.isArray(lsRes.itemsRes.items) ? lsRes.itemsRes.items : [];
+                const srvVer = Number(lsRes.itemsRes.itemsVersion || 0);
+                const srvCleared = Boolean(lsRes.itemsRes.itemsCleared);
+                if (srvCleared || srvItems.length > 0 || srvVer > (localItemsVersionRef.current || 0)) {
+                  applyIncomingRemoteDataRef.current(
+                    {
+                      items: srvItems,
+                      specialItems: Array.isArray(lsRes.itemsRes.specialItems) ? lsRes.itemsRes.specialItems : srvItems.filter((i: any) => i?.isSpecialItem),
+                      itemsVersion: srvVer,
+                      _itemsCleared: srvCleared,
+                      _forceEmpty: srvCleared,
+                      _replaceItems: true,
+                      ...(Array.isArray(lsRes.itemsRes.orderedCategories) ? { orderedCategories: lsRes.itemsRes.orderedCategories } : {}),
+                      ...(Array.isArray(lsRes.itemsRes.customCategories) ? { customCategories: lsRes.itemsRes.customCategories } : {}),
+                      ...(Array.isArray(lsRes.itemsRes.deletedCategories) ? { deletedCategories: lsRes.itemsRes.deletedCategories } : {}),
+                      ...(lsRes.itemsRes.categoryNumbers ? { categoryNumbers: lsRes.itemsRes.categoryNumbers } : {}),
+                      ...(Array.isArray(lsRes.itemsRes.deletedEntityIds) ? { deletedEntityIds: lsRes.itemsRes.deletedEntityIds } : {}),
+                      ...(Array.isArray(lsRes.itemsRes.priceSnapshots) ? { priceSnapshots: lsRes.itemsRes.priceSnapshots } : {})
+                    },
+                    { fromRealtimePeer: false, authoritativeCloud: true }
+                  );
+                }
+              }
+              setIsCloudBillsLoading(false);
+              isRemoteSyncDone.current = true;
+              reportCloudSyncSuccess(`Local Server active (${reason})`);
+              return { ok: true };
+            }
+          }
+        }
+
         if (forceResetQuota) {
           markFirestoreQuotaExhausted(false);
           markFirestoreUnavailable(false);
@@ -5058,6 +5425,9 @@ export default function App() {
             }
             if (appData.sliceVersions && typeof appData.sliceVersions === 'object') {
               knownSliceVersionsRef.current = { ...knownSliceVersionsRef.current, ...appData.sliceVersions };
+            }
+            if (Number(appData._restoreEpoch || 0) > 0) {
+              assembled._restoreEpoch = Number(appData._restoreEpoch);
             }
             if (typeof appData._itemsCleared === 'boolean') {
               assembled._itemsCleared = appData._itemsCleared;
@@ -5312,7 +5682,8 @@ export default function App() {
       isRemoteSyncDone.current = true;
     }, 6000);
 
-    // Immediately pull authoritative Cloud Firestore state on startup
+    // Start background Local Server health monitor & pull primary state on startup
+    startLocalServerHealthMonitor();
     pullLatestFromFirestore('startup');
 
     // A. Setup BroadcastChannel for instant zero-latency cross-tab synchronization
@@ -5347,6 +5718,12 @@ export default function App() {
       let seedCustomCats: any = undefined;
       let seedDeletedCats: any = undefined;
       let seedPriceSnapshots: any = undefined;
+      let seedExpenseCats: any = undefined;
+      let seedSpTargets: any = undefined;
+      let seedScTargets: any = undefined;
+      let seedAllowanceSettings: any = undefined;
+      let seedReqCounters: any = undefined;
+      let seedUserMenuPerms: any = undefined;
       try {
         const ocRaw = localStorage.getItem('polycables_ordered_categories');
         if (ocRaw) seedOrderedCats = JSON.parse(ocRaw);
@@ -5356,6 +5733,18 @@ export default function App() {
         if (dcRaw) seedDeletedCats = JSON.parse(dcRaw);
         const psRaw = localStorage.getItem('polycables_price_snapshots');
         if (psRaw) seedPriceSnapshots = JSON.parse(psRaw);
+        const ecRaw = localStorage.getItem('polycables_expense_categories_v2');
+        if (ecRaw) seedExpenseCats = JSON.parse(ecRaw);
+        const stRaw = localStorage.getItem('polycables_salesperson_yearly_targets');
+        if (stRaw) seedSpTargets = JSON.parse(stRaw);
+        const scRaw = localStorage.getItem('polycables_salescenter_yearly_targets');
+        if (scRaw) seedScTargets = JSON.parse(scRaw);
+        const alRaw = localStorage.getItem('polycables_designation_allowance_settings');
+        if (alRaw) seedAllowanceSettings = JSON.parse(alRaw);
+        const rcRaw = localStorage.getItem('polycables_req_counters');
+        if (rcRaw) seedReqCounters = JSON.parse(rcRaw);
+        const upRaw = localStorage.getItem('polycables_user_menu_permissions');
+        if (upRaw) seedUserMenuPerms = JSON.parse(upRaw);
       } catch {}
       const fullSnapshot = {
         items: activeSeedItems,
@@ -5386,6 +5775,12 @@ export default function App() {
         deletedAutoDeposits: deletedAutoDepositIdsRef.current,
         company: companyRef.current,
         ...(Array.isArray(seedPriceSnapshots) ? { priceSnapshots: seedPriceSnapshots } : {}),
+        ...(Array.isArray(seedExpenseCats) ? { expenseCategories: seedExpenseCats } : {}),
+        ...(seedSpTargets && typeof seedSpTargets === 'object' ? { salespersonTargets: seedSpTargets } : {}),
+        ...(seedScTargets && typeof seedScTargets === 'object' ? { salesCenterTargets: seedScTargets } : {}),
+        ...(Array.isArray(seedAllowanceSettings) ? { allowanceSettings: seedAllowanceSettings, designationAllowanceSettings: seedAllowanceSettings } : {}),
+        ...(seedReqCounters && typeof seedReqCounters === 'object' ? { requisitionCounters: seedReqCounters } : {}),
+        ...(seedUserMenuPerms && typeof seedUserMenuPerms === 'object' ? { userMenuPermissions: seedUserMenuPerms } : {}),
         deletedEntityIds: getGlobalDeletedIds()
       };
       fetch('/api/sync', {
@@ -5437,7 +5832,13 @@ export default function App() {
         if (isCloudAuthoritativeHydratedRef.current) return;
         if (res && res.success && res.data && typeof res.data === 'object') {
           const timeSinceRestore = Date.now() - (lastRestoreTimestampRef.current || 0);
-          const isRecentlyRestored = timeSinceRestore < 4000;
+          const isRecentlyRestored = timeSinceRestore < 15000;
+          const incomingRestoreEpoch = Number(res.data._restoreEpoch || 0);
+          const localRestoreEpoch = restoreEpochRef.current || 0;
+
+          if (incomingRestoreEpoch < localRestoreEpoch) {
+            return;
+          }
 
           if (!isRecentlyRestored && Array.isArray(res.data.deletedEntityIds)) {
             replaceGlobalDeletedIds(res.data.deletedEntityIds);
@@ -5463,89 +5864,114 @@ export default function App() {
 
     let sseReconnectCount = 0;
     let lastSseErrorPullAt = 0;
-    try {
-      if (typeof EventSource !== 'undefined') {
-        sseSource = new EventSource('/api/sync/stream');
-        sseSource.addEventListener('open', () => {
-          sseReconnectCount++;
-          if (sseReconnectCount > 1) {
-            pullFromServerSyncFallback('sse-reconnect');
-          }
-        });
-        sseSource.addEventListener('connected', (ev: MessageEvent) => {
-          try {
-            const payload = JSON.parse(ev.data);
-            const srvVer = Number(payload?.version || 0);
-            const hadVersion = lastServerVersionRef.current > 0;
-            const hasGap = hadVersion && srvVer > lastServerVersionRef.current;
-            if (sseReconnectCount > 1 || hasGap) {
-              pullFromServerSyncFallback('sse-reconnect');
-            } else {
-              noteServerVersion(srvVer);
-            }
-          } catch {
+    const connectSseStream = () => {
+      if (sseSource) {
+        try { sseSource.close(); } catch {}
+        sseSource = null;
+      }
+      const lsSnap = getLocalServerStatusSnapshot();
+      const activeLsUrl = lsSnap.configuredUrl && lsSnap.status !== 'offline' ? lsSnap.configuredUrl : '';
+      const streamUrl = activeLsUrl ? `${activeLsUrl}/api/sync/stream` : '/api/sync/stream';
+      try {
+        if (typeof EventSource !== 'undefined') {
+          sseSource = new EventSource(streamUrl);
+          sseSource.addEventListener('open', () => {
+            sseReconnectCount++;
             if (sseReconnectCount > 1) {
               pullFromServerSyncFallback('sse-reconnect');
             }
-          }
-        });
-        sseSource.addEventListener('error', () => {
-          const now = Date.now();
-          if (now - lastSseErrorPullAt >= 4000) {
-            lastSseErrorPullAt = now;
-            pullFromServerSyncFallback('sse-error-fallback');
-          }
-        });
-        sseSource.addEventListener('sync', (ev: MessageEvent) => {
-          try {
-            const payload = JSON.parse(ev.data);
-            if (payload?.version) {
-              noteServerVersion(payload.version);
-            }
-            if (payload && payload.senderId !== clientSyncIdRef.current) {
-              if (payload.type === 'cloud_failover_update' && payload.config) {
-                applyRemoteCloudFailoverConfig(payload.config);
-                return;
+          });
+          sseSource.addEventListener('connected', (ev: MessageEvent) => {
+            try {
+              const payload = JSON.parse(ev.data);
+              const srvVer = Number(payload?.version || 0);
+              const hadVersion = lastServerVersionRef.current > 0;
+              const hasGap = hadVersion && srvVer > lastServerVersionRef.current;
+              if (sseReconnectCount > 1 || hasGap) {
+                pullFromServerSyncFallback('sse-reconnect');
+              } else {
+                noteServerVersion(srvVer);
               }
-              if (payload.type === 'sync_delete' && Array.isArray(payload.deletedEntityIds)) {
-                purgeDeletedFromStateAndStorage(payload.deletedEntityIds);
-                if (payload.itemsCleared === true) {
-                  try {
-                    localStorage.setItem('polycables_items_cleared', 'true');
-                  } catch {}
-                  itemsRef.current = [];
-                  lastSyncedSliceJsonRef.current.items = '[]';
-                  isSyncingFromRemote.current = true;
-                  setItems([]);
-                  safeSetStorageItem('polycables_items', '[]', []);
-                  safeSetStorageItem('polycables_special_items', '[]', []);
-                  idbSaveFailoverData('polycables_items', []).catch(() => {});
-                  idbSaveFailoverData('polycables_special_items', []).catch(() => {});
-                  idbSaveFailoverData('polycables_permanent_special_items', []).catch(() => {});
-                  setTimeout(() => {
-                    isSyncingFromRemote.current = false;
-                  }, 50);
+            } catch {
+              if (sseReconnectCount > 1) {
+                pullFromServerSyncFallback('sse-reconnect');
+              }
+            }
+          });
+          sseSource.addEventListener('error', () => {
+            const now = Date.now();
+            if (now - lastSseErrorPullAt >= 4000) {
+              lastSseErrorPullAt = now;
+              pullFromServerSyncFallback('sse-error-fallback');
+            }
+            if (activeLsUrl) {
+              // If Local Server SSE drops, re-bind cleanly to fallback origin/cloud
+              try { sseSource?.close(); } catch {}
+              sseSource = null;
+              setTimeout(() => {
+                if (typeof EventSource !== 'undefined' && !sseSource) {
+                  sseSource = new EventSource('/api/sync/stream');
                 }
-              } else if (payload.type === 'sync_restore') {
-                if (Array.isArray(payload.restoredEntityIds)) {
-                  unrecordDeletedIdsLocally(payload.restoredEntityIds);
-                  removeIdsFromAllTrashStorages(payload.restoredEntityIds);
+              }, 1200);
+            }
+          });
+          sseSource.addEventListener('sync', (ev: MessageEvent) => {
+            try {
+              const payload = JSON.parse(ev.data);
+              if (payload?.version) {
+                noteServerVersion(payload.version);
+              }
+              if (payload && payload.senderId !== clientSyncIdRef.current) {
+                if (payload.type === 'cloud_failover_update' && payload.config) {
+                  applyRemoteCloudFailoverConfig(payload.config);
+                  return;
                 }
-                if (payload.restoredItems && typeof payload.restoredItems === 'object') {
-                  applyIncomingRemoteData(payload.restoredItems, true);
+                if (payload.type === 'sync_delete' && Array.isArray(payload.deletedEntityIds)) {
+                  purgeDeletedFromStateAndStorage(payload.deletedEntityIds);
+                  if (payload.itemsCleared === true) {
+                    try {
+                      localStorage.setItem('polycables_items_cleared', 'true');
+                    } catch {}
+                    itemsRef.current = [];
+                    lastSyncedSliceJsonRef.current.items = '[]';
+                    isSyncingFromRemote.current = true;
+                    setItems([]);
+                    safeSetStorageItem('polycables_items', '[]', []);
+                    safeSetStorageItem('polycables_special_items', '[]', []);
+                    idbSaveFailoverData('polycables_items', []).catch(() => {});
+                    idbSaveFailoverData('polycables_special_items', []).catch(() => {});
+                    idbSaveFailoverData('polycables_permanent_special_items', []).catch(() => {});
+                    setTimeout(() => {
+                      isSyncingFromRemote.current = false;
+                    }, 50);
+                  }
+                } else if (payload.type === 'sync_restore') {
+                  if (Array.isArray(payload.restoredEntityIds)) {
+                    unrecordDeletedIdsLocally(payload.restoredEntityIds);
+                    removeIdsFromAllTrashStorages(payload.restoredEntityIds);
+                  }
+                  if (payload.restoredItems && typeof payload.restoredItems === 'object') {
+                    applyIncomingRemoteData(payload.restoredItems, true);
+                  } else if (payload.patch && typeof payload.patch === 'object') {
+                    applyIncomingRemoteData(payload.patch, true);
+                  }
                 } else if (payload.patch && typeof payload.patch === 'object') {
                   applyIncomingRemoteData(payload.patch, true);
                 }
-              } else if (payload.patch && typeof payload.patch === 'object') {
-                applyIncomingRemoteData(payload.patch, true);
+              } else if (payload?.type === 'cloud_failover_update' && payload.config) {
+                applyRemoteCloudFailoverConfig(payload.config);
               }
-            } else if (payload?.type === 'cloud_failover_update' && payload.config) {
-              applyRemoteCloudFailoverConfig(payload.config);
-            }
-          } catch {}
-        });
-      }
-    } catch {}
+            } catch {}
+          });
+        }
+      } catch {}
+    };
+    connectSseStream();
+    const handleLsConfigChange = () => {
+      connectSseStream();
+      pullLatestFromFirestore('local-server-config');
+    };
+    window.addEventListener('polycables_local_server_config_changed', handleLsConfigChange);
 
     // C. Firebase Firestore real-time subscription on 'store' collection (receives ONLY changed slice_<key> docs)
     try {
@@ -5611,8 +6037,9 @@ export default function App() {
               if (sData._senderId && sData._senderId === clientSyncIdRef.current) continue;
               const remoteVer = Number(sData.version || 0);
               const localVer = Number(lastFetchedSliceVersionsRef.current[sk] || 0);
-              if (remoteVer && remoteVer <= localVer) continue;
-              if (remoteVer) lastFetchedSliceVersionsRef.current[sk] = remoteVer;
+              // Do not reject updates based on another device's wall clock (remoteVer <= localVer); only skip unchanged unsigned snapshots
+              if (!sData._senderId && remoteVer && remoteVer <= localVer) continue;
+              if (remoteVer) lastFetchedSliceVersionsRef.current[sk] = Math.max(localVer, remoteVer);
 
               const val = resolveSliceValueFromMap(sk, sData);
               if (sk === 'deletedEntityIds') {
@@ -5644,6 +6071,7 @@ export default function App() {
             if (appDataChanged) {
               const aData = docMap.get('app_data');
               if (aData && !(aData._senderId && aData._senderId === clientSyncIdRef.current)) {
+                if (Number(aData._restoreEpoch || 0) > 0) patch._restoreEpoch = Number(aData._restoreEpoch);
                 if (typeof aData._itemsCleared === 'boolean') patch._itemsCleared = aData._itemsCleared;
                 if (Number(aData.itemsVersion || 0) > 0) patch.itemsVersion = Number(aData.itemsVersion);
                 if (typeof aData.activeEffectiveDate === 'string') patch.activeEffectiveDate = aData.activeEffectiveDate;
@@ -5655,6 +6083,11 @@ export default function App() {
                   }
                 }
                 hasRemoteChanges = true;
+              }
+            } else if (!('_restoreEpoch' in patch)) {
+              const aData = docMap.get('app_data');
+              if (aData && Number(aData._restoreEpoch || 0) > 0) {
+                patch._restoreEpoch = Number(aData._restoreEpoch);
               }
             }
 
@@ -5776,7 +6209,10 @@ export default function App() {
       unsubBillsCol = onSnapshot(
         collection(db, 'stored_bills'),
         (colSnap) => {
-          if (isRestoringFirestoreRef.current) {
+          if (
+            isRestoringFirestoreRef.current ||
+            (lastRestoreTimestampRef.current > 0 && Date.now() - lastRestoreTimestampRef.current < 15000)
+          ) {
             setIsCloudBillsLoading(false);
             return;
           }
@@ -5788,6 +6224,7 @@ export default function App() {
             pendingFirestoreBillDeletesRef.current.size > 0 ||
             Date.now() - lastLocalBillMod < 1500
           ) {
+            scheduleDeferredCatchupRef.current();
             setIsCloudBillsLoading(false);
             return;
           }
@@ -5799,11 +6236,15 @@ export default function App() {
               .filter((chg) => chg.type === 'removed' && chg.doc?.id)
               .map((chg) => String(chg.doc.id));
             if (removedIds.length > 0) {
-              purgeDeletedFromStateAndStorage(removedIds);
+              const safeRemovedIds = removedIds.filter((rid) => !dirtyBillIdsRef.current.has(rid));
+              if (safeRemovedIds.length > 0) {
+                purgeDeletedFromStateAndStorage(safeRemovedIds);
+              }
             }
           }
 
-          if (!colSnap.empty) {
+          const isAuthoritativeSnap = !colSnap.metadata?.fromCache;
+          if (!colSnap.empty || (isAuthoritativeSnap && hasHydratedStoreRef.current)) {
             let trashedBillIds = new Set<string>();
             try {
               const rawTrashed = localStorage.getItem('polycables_trashed_bills');
@@ -5831,7 +6272,7 @@ export default function App() {
               .map((d) => d.data() as StoredBill)
               .filter((b) => b && b.id && b.header && !trashedBillIds.has(b.id) && !isGloballyDeletedId(b.id));
 
-            if (rawDocs.length > 0) {
+            if (rawDocs.length > 0 || (isAuthoritativeSnap && hasHydratedStoreRef.current)) {
               let didUpdateBills = false;
               setStoredBills((prev) => {
                 const localMap = new Map<string, StoredBill>();
@@ -5856,6 +6297,13 @@ export default function App() {
                   return isNaN(ms) ? 0 : ms;
                 };
 
+                const dirtyOrPendingBillIds = new Set<string>([
+                  ...Array.from(dirtyBillIdsRef.current),
+                  ...Array.from(pendingFirestoreBillUpsertsRef.current.keys()),
+                  ...(firestoreRetryQueueRef.current.updatedBillIds || [])
+                ]);
+                const nowSnapMs = Date.now();
+
                 const billMap = new Map<string, StoredBill>();
                 rawDocs.forEach((rb) => {
                   if (!rb || !rb.id || isGloballyDeletedId(rb.id) || trashedBillIds.has(rb.id)) return;
@@ -5867,7 +6315,11 @@ export default function App() {
 
                   const localTs = parseBillTs((existing as any)?.updatedAt) || parseBillTs((existing?.header as any)?.updatedAt) || parseBillTs(existing?.savedAt);
                   const remoteTs = parseBillTs((rb as any)?.updatedAt) || parseBillTs((rb?.header as any)?.updatedAt) || parseBillTs(rb?.savedAt);
-                  const useLocal = Boolean(existing && (!remoteTs || (localTs && localTs > remoteTs)));
+                  const createdTs = recentlyCreatedLocalIdsRef.current.get(String(rb.id)) || 0;
+                  const isLocallyDirty = Boolean(existing) && (dirtyOrPendingBillIds.has(String(rb.id)) || nowSnapMs - createdTs < 120000);
+                  const useLocal = Boolean(
+                    existing && (isLocallyDirty ? localTs >= remoteTs : (!remoteTs || (localTs && localTs > remoteTs)))
+                  );
                   const winner = useLocal && existing ? existing : rb;
 
                   billMap.set(rb.id, {
@@ -5887,14 +6339,13 @@ export default function App() {
                   });
                 });
 
-                // Authoritative parity across all PCs & mobile: when reading live server collection, only retain unsynced local bills created in the last 10s
-                const isAuthoritativeSnap = !colSnap.metadata?.fromCache;
-                const nowSnapMs = Date.now();
+                // Authoritative parity across all PCs & mobile: retain dirty/pending/recently-created (120s) local bills so saves never disappear before Firestore commits
                 prev.forEach((b) => {
                   if (!b || !b.id || billMap.has(b.id) || isGloballyDeletedId(b.id) || trashedBillIds.has(b.id)) return;
                   if (isAuthoritativeSnap) {
-                    const createdRecentlyTs = recentlyCreatedLocalIdsRef.current.get(String(b.id)) || 0;
-                    if (nowSnapMs - createdRecentlyTs < 10000) {
+                    const strId = String(b.id);
+                    const createdRecentlyTs = recentlyCreatedLocalIdsRef.current.get(strId) || 0;
+                    if (dirtyOrPendingBillIds.has(strId) || nowSnapMs - createdRecentlyTs < 120000) {
                       billMap.set(b.id, b);
                     }
                   } else {
@@ -5956,6 +6407,17 @@ export default function App() {
       pullFromSecondaryCloudThenLocal('firestore-bills-setup-error');
     }
 
+    scheduleDeferredCatchupRef.current = () => {
+      if (deferredCatchupTimerRef.current) return;
+      deferredCatchupTimerRef.current = setTimeout(() => {
+        deferredCatchupTimerRef.current = null;
+        pullFromServerSyncFallback('deferred-catchup');
+        if (!quotaExhaustedRef.current && !isFirestoreQuotaExhausted()) {
+          pullLatestFromFirestore('deferred-catchup', false);
+        }
+      }, 2400);
+    };
+
     // Refresh authoritative Cloud sync on tab resume / focus / reconnect (throttled Firestore server pulls to save quota)
     let lastResumeSyncAt = 0;
     const triggerResumeSyncFetch = (forceOnlinePull: boolean = false) => {
@@ -5992,7 +6454,14 @@ export default function App() {
       if (!isStatusPollInFlight) {
         isStatusPollInFlight = true;
         try {
-          const st = await fetch('/api/sync/status', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null));
+          let st: any = null;
+          if (getConfiguredLocalServerUrl()) {
+            const lsResp = await localServerFetch('/api/sync/status', { cache: 'no-store' }, 2500);
+            if (lsResp) st = await lsResp.json().catch(() => null);
+          }
+          if (!st) {
+            st = await fetch('/api/sync/status', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null));
+          }
           const srvVer = Number(st?.version || 0);
           if (srvVer > lastServerVersionRef.current) {
             await pullFromServerSyncFallback('realtime-version-poll');
@@ -6021,10 +6490,15 @@ export default function App() {
       clearTimeout(bootSyncUnlockTimer);
       clearTimeout(billsLoadingSafetyTimer);
       clearTimeout(startupQueueFlushTimer);
+      if (deferredCatchupTimerRef.current) {
+        clearTimeout(deferredCatchupTimerRef.current);
+        deferredCatchupTimerRef.current = null;
+      }
       clearInterval(backgroundRecoveryInterval);
       window.removeEventListener('focus', handleFocusOrVisibility);
       window.removeEventListener('online', handleOnlineReconnect);
       document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+      window.removeEventListener('polycables_local_server_config_changed', handleLsConfigChange);
       if (unsubAppData) unsubAppData();
       if (unsubBillsCol) unsubBillsCol();
       if (sseSource) sseSource.close();
@@ -6712,6 +7186,9 @@ export default function App() {
     const rawHeader = (customHeader as any)?.header ? (customHeader as any).header : (customHeader || header);
     const rawLines = (customHeader as any)?.lines ? (customHeader as any).lines : (customLines || lines);
     const activeHeader: BillHeader = { ...rawHeader };
+    const sanitizedPartyAddr = sanitizeBillPartyAndAddress(activeHeader.partyName, activeHeader.address);
+    activeHeader.partyName = sanitizedPartyAddr.partyName;
+    activeHeader.address = sanitizedPartyAddr.address;
     const activeRawLines: BillLineItem[] = [...rawLines];
     const activeEditingId = customEditingId !== undefined
       ? customEditingId
@@ -6759,194 +7236,194 @@ export default function App() {
 
     const isDraftBill = Boolean(activeHeader.isDraft);
 
-    let finalSavedHeader: BillHeader = { ...activeHeader };
-    let finalSavedBillId = activeEditingId || `bill-${Date.now()}`;
+    const prevBillsSnapshot = storedBillsRef.current;
+    let existingIdx = -1;
 
-    setStoredBills((prev) => {
-      let existingIdx = -1;
-
-      // Only match by existingIdx if explicitly editing an existing bill
-      if (activeEditingId) {
-        existingIdx = prev.findIndex((b) => b.id === activeEditingId);
-      }
-      // Fallback: match by billNo ONLY within the same normalized sales center / office flag
-      const activeBrNorm = String(activeHeader.branchId || '').trim().toLowerCase() === 'branch-main'
-        ? 'branch-1'
-        : String(activeHeader.branchId || '').trim().toLowerCase();
-      const activeIsOffice = Boolean(activeHeader.isOfficeBill);
-      if (existingIdx === -1 && billNoClean) {
-        existingIdx = prev.findIndex((b) => {
-          const obNo = (b.header?.billNo || (b as any).billNo || '').trim().toLowerCase();
-          if (obNo !== billNoClean.toLowerCase()) return false;
-          if (Boolean(b.header?.isOfficeBill ?? b.isOfficeBill) !== activeIsOffice) return false;
-          const bBrNorm = String(b.header?.branchId || b.branchId || '').trim().toLowerCase() === 'branch-main'
-            ? 'branch-1'
-            : String(b.header?.branchId || b.branchId || '').trim().toLowerCase();
-          if (activeBrNorm && activeBrNorm !== 'all' && bBrNorm && bBrNorm !== activeBrNorm) return false;
-          return true;
-        });
-      }
-
-      const existingBill = existingIdx !== -1 ? prev[existingIdx] : null;
-      const billRecordId = existingBill ? existingBill.id : (activeEditingId || `bill-${Date.now()}`);
-      finalSavedBillId = billRecordId;
-
-      // STRICT Sales Center Branch Isolation:
-      // An MP bill must NEVER be stamped as Ashulia, and an AS bill must NEVER be stamped as Madhupur!
-      const billNoUpper = billNoClean.toUpperCase().trim();
-      let assignedBranchId: string;
-      let assignedBranchName: string;
-
-      const isPlaceholderBranchVal = (val?: string | null) => {
-        const low = (val || '').trim().toLowerCase();
-        return !low || low === 'all' || low === 'branch-main' || low.startsWith('all sales') || low.startsWith('all assigned');
-      };
-
-      // Resolve party if matched (disambiguating duplicate party names by salesman)
-      const savePartyNameLow = (activeHeader.partyName || '').trim().toLowerCase();
-      const saveSpCodeLow = (activeHeader.salesmanCode || '').trim().toLowerCase();
-      const saveSpNameLow = (activeHeader.salespersonName || '').trim().toLowerCase();
-      const candidateSaveParties = savePartyNameLow
-        ? parties.filter((p) => (p.name || '').trim().toLowerCase() === savePartyNameLow)
-        : [];
-      const matchedSaveParty =
-        ((activeHeader as any).partyId
-          ? parties.find((p) => p.id === (activeHeader as any).partyId)
-          : undefined) ||
-        (candidateSaveParties.length === 1
-          ? candidateSaveParties[0]
-          : candidateSaveParties.find(
-              (p) =>
-                (saveSpCodeLow && (p.salesmanCode || '').trim().toLowerCase() === saveSpCodeLow) ||
-                (saveSpNameLow && (p.salespersonName || '').trim().toLowerCase() === saveSpNameLow)
-            ));
-
-      if (existingBill?.branchId && !isPlaceholderBranchVal(existingBill.branchId)) {
-        assignedBranchId = existingBill.branchId;
-        assignedBranchName = !isPlaceholderBranchVal(existingBill.branchName)
-          ? existingBill.branchName!
-          : !isPlaceholderBranchVal(existingBill.header?.branchName)
-          ? existingBill.header!.branchName!
-          : 'Madhupur Sales Center';
-      } else if (existingBill?.header?.branchId && !isPlaceholderBranchVal(existingBill.header.branchId)) {
-        assignedBranchId = existingBill.header.branchId;
-        assignedBranchName = !isPlaceholderBranchVal(existingBill.header?.branchName)
-          ? existingBill.header!.branchName!
-          : !isPlaceholderBranchVal(existingBill.branchName)
-          ? existingBill.branchName!
-          : 'Madhupur Sales Center';
-      } else if (billNoUpper.startsWith('MP')) {
-        assignedBranchId = 'branch-1';
-        assignedBranchName = 'Madhupur Sales Center';
-      } else if (billNoUpper.startsWith('AS')) {
-        assignedBranchId = 'branch-ashulia';
-        assignedBranchName = 'Ashulia Sales Center';
-      } else if (activeHeader.branchId && !isPlaceholderBranchVal(activeHeader.branchId)) {
-        assignedBranchId = activeHeader.branchId;
-        assignedBranchName = !isPlaceholderBranchVal(activeHeader.branchName)
-          ? activeHeader.branchName!
-          : 'Madhupur Sales Center';
-      } else if (matchedSaveParty?.branchId && !isPlaceholderBranchVal(matchedSaveParty.branchId)) {
-        assignedBranchId = matchedSaveParty.branchId;
-        assignedBranchName = !isPlaceholderBranchVal(matchedSaveParty.branchName)
-          ? matchedSaveParty.branchName!
-          : 'Madhupur Sales Center';
-      } else {
-        const { branchId: userBranchId, branchName: userBranchName } = getUserBranch(currentUser, salespersons, branches);
-        assignedBranchId = !isPlaceholderBranchVal(userBranchId) ? userBranchId : 'branch-1';
-        assignedBranchName = !isPlaceholderBranchVal(userBranchName) ? userBranchName : 'Madhupur Sales Center';
-      }
-
-      const assignedCreatedBy = activeHeader.createdBy || existingBill?.createdBy || existingBill?.header?.createdBy || currentUser?.username || 'system';
-      const nowIso = new Date().toISOString();
-      const preservedSavedAt = existingBill?.savedAt || existingBill?.header?.date || nowIso;
-
-      const calculatedTotalCoils = cleanLines.reduce((acc, cur) => {
-        const qty = Number(cur.coilQty) || 0;
-        if (qty <= 0) return acc;
-        const unitLow = (cur.unit || '').trim().toLowerCase();
-        const descLow = (cur.itemDescription || '').trim().toLowerCase();
-        const isMeter = unitLow.includes('meter') || unitLow === 'mtr' || unitLow === 'm' || descLow.includes('arial') || descLow.includes('aerial') || /\bd-\s*1[12]\b/i.test(descLow);
-        if (isMeter) {
-          return acc + (qty / 100);
-        }
-        return acc + qty;
-      }, 0);
-
-      finalSavedHeader = {
-        ...activeHeader,
-        billNo: billNoClean,
-        branchId: assignedBranchId,
-        branchName: assignedBranchName,
-        createdBy: assignedCreatedBy
-      };
-
-      const billData: StoredBill = cleanForFirestore({
-        id: billRecordId,
-        savedAt: preservedSavedAt,
-        updatedAt: nowIso,
-        company,
-        header: finalSavedHeader,
-        branchId: assignedBranchId,
-        branchName: assignedBranchName,
-        createdBy: assignedCreatedBy,
-        lines: cleanLines,
-        subtotal,
-        discountAmount,
-        grandTotal,
-        totalCoils: calculatedTotalCoils,
-        inWords,
-        isOfficeBill: activeHeader.isOfficeBill || false,
-        isDraft: isDraftBill,
-        status: isDraftBill ? 'draft' : 'saved',
-        ...(activeHeader.receivedCopy ? { receivedCopy: activeHeader.receivedCopy } : {}),
-        ...(activeHeader.receivedCopyName ? { receivedCopyName: activeHeader.receivedCopyName } : {}),
-        ...(activeHeader.receivedCopyDate ? { receivedCopyDate: activeHeader.receivedCopyDate } : {})
+    // Only match by existingIdx if explicitly editing an existing bill
+    if (activeEditingId) {
+      existingIdx = prevBillsSnapshot.findIndex((b) => b.id === activeEditingId);
+    }
+    // Fallback: match by billNo ONLY within the same normalized sales center / office flag
+    const activeBrNorm = String(activeHeader.branchId || '').trim().toLowerCase() === 'branch-main'
+      ? 'branch-1'
+      : String(activeHeader.branchId || '').trim().toLowerCase();
+    const activeIsOffice = Boolean(activeHeader.isOfficeBill);
+    if (existingIdx === -1 && billNoClean) {
+      existingIdx = prevBillsSnapshot.findIndex((b) => {
+        const obNo = (b.header?.billNo || (b as any).billNo || '').trim().toLowerCase();
+        if (obNo !== billNoClean.toLowerCase()) return false;
+        if (Boolean(b.header?.isOfficeBill ?? b.isOfficeBill) !== activeIsOffice) return false;
+        const bBrNorm = String(b.header?.branchId || b.branchId || '').trim().toLowerCase() === 'branch-main'
+          ? 'branch-1'
+          : String(b.header?.branchId || b.branchId || '').trim().toLowerCase();
+        if (activeBrNorm && activeBrNorm !== 'all' && bBrNorm && bBrNorm !== activeBrNorm) return false;
+        return true;
       });
+    }
 
-      // Place newly saved/edited bill at index 0 and filter out previous version of this record / same-branch duplicate
-      const assignedNorm = assignedBranchId.trim().toLowerCase() === 'branch-main' ? 'branch-1' : assignedBranchId.trim().toLowerCase();
-      const updatedList: StoredBill[] = [
-        billData,
-        ...prev.filter((b) => {
-          if (b.id === billRecordId) return false;
-          const obNo = (b.header?.billNo || '').trim().toLowerCase();
-          if (!obNo || obNo !== billNoClean.toLowerCase()) return true;
-          const bBr = String(b.header?.branchId || b.branchId || '').trim().toLowerCase();
-          const bBrNorm = bBr === 'branch-main' ? 'branch-1' : bBr;
-          return bBrNorm !== assignedNorm || Boolean(b.header?.isOfficeBill ?? b.isOfficeBill) !== isDraftBill && Boolean(b.header?.isOfficeBill ?? b.isOfficeBill) !== Boolean(activeHeader.isOfficeBill);
-        })
-      ];
-      const deduped = deduplicateBills(updatedList);
+    const existingBill = existingIdx !== -1 ? prevBillsSnapshot[existingIdx] : null;
+    const billRecordId = existingBill ? existingBill.id : (activeEditingId || `bill-${Date.now()}`);
+    const finalSavedBillId = billRecordId;
 
-      // Ensure newly saved or updated bill ID / bill number is never treated as deleted
-      const billId = billData.id;
-      const billNo = billData.header?.billNo;
-      const idsToRevive = [billId, billNo].filter(Boolean) as string[];
-      if (idsToRevive.length > 0) {
-        unrecordDeletedEntityIds(idsToRevive);
-        unrecordDeletedIdsLocally(idsToRevive);
+    // STRICT Sales Center Branch Isolation:
+    // An MP bill must NEVER be stamped as Ashulia, and an AS bill must NEVER be stamped as Madhupur!
+    const billNoUpper = billNoClean.toUpperCase().trim();
+    let assignedBranchId: string;
+    let assignedBranchName: string;
+
+    const isPlaceholderBranchVal = (val?: string | null) => {
+      const low = (val || '').trim().toLowerCase();
+      return !low || low === 'all' || low === 'branch-main' || low.startsWith('all sales') || low.startsWith('all assigned');
+    };
+
+    // Resolve party if matched (disambiguating duplicate party names by salesman)
+    const savePartyNameLow = (activeHeader.partyName || '').trim().toLowerCase();
+    const saveSpCodeLow = (activeHeader.salesmanCode || '').trim().toLowerCase();
+    const saveSpNameLow = (activeHeader.salespersonName || '').trim().toLowerCase();
+    const candidateSaveParties = savePartyNameLow
+      ? parties.filter((p) => (p.name || '').trim().toLowerCase() === savePartyNameLow)
+      : [];
+    const matchedSaveParty =
+      ((activeHeader as any).partyId
+        ? parties.find((p) => p.id === (activeHeader as any).partyId)
+        : undefined) ||
+      (candidateSaveParties.length === 1
+        ? candidateSaveParties[0]
+        : candidateSaveParties.find(
+            (p) =>
+              (saveSpCodeLow && (p.salesmanCode || '').trim().toLowerCase() === saveSpCodeLow) ||
+              (saveSpNameLow && (p.salespersonName || '').trim().toLowerCase() === saveSpNameLow)
+          ));
+
+    if (existingBill?.branchId && !isPlaceholderBranchVal(existingBill.branchId)) {
+      assignedBranchId = existingBill.branchId;
+      assignedBranchName = !isPlaceholderBranchVal(existingBill.branchName)
+        ? existingBill.branchName!
+        : !isPlaceholderBranchVal(existingBill.header?.branchName)
+        ? existingBill.header!.branchName!
+        : 'Madhupur Sales Center';
+    } else if (existingBill?.header?.branchId && !isPlaceholderBranchVal(existingBill.header.branchId)) {
+      assignedBranchId = existingBill.header.branchId;
+      assignedBranchName = !isPlaceholderBranchVal(existingBill.header?.branchName)
+        ? existingBill.header!.branchName!
+        : !isPlaceholderBranchVal(existingBill.branchName)
+        ? existingBill.branchName!
+        : 'Madhupur Sales Center';
+    } else if (billNoUpper.startsWith('MP')) {
+      assignedBranchId = 'branch-1';
+      assignedBranchName = 'Madhupur Sales Center';
+    } else if (billNoUpper.startsWith('AS')) {
+      assignedBranchId = 'branch-ashulia';
+      assignedBranchName = 'Ashulia Sales Center';
+    } else if (activeHeader.branchId && !isPlaceholderBranchVal(activeHeader.branchId)) {
+      assignedBranchId = activeHeader.branchId;
+      assignedBranchName = !isPlaceholderBranchVal(activeHeader.branchName)
+        ? activeHeader.branchName!
+        : 'Madhupur Sales Center';
+    } else if (matchedSaveParty?.branchId && !isPlaceholderBranchVal(matchedSaveParty.branchId)) {
+      assignedBranchId = matchedSaveParty.branchId;
+      assignedBranchName = !isPlaceholderBranchVal(matchedSaveParty.branchName)
+        ? matchedSaveParty.branchName!
+        : 'Madhupur Sales Center';
+    } else {
+      const { branchId: userBranchId, branchName: userBranchName } = getUserBranch(currentUser, salespersons, branches);
+      assignedBranchId = !isPlaceholderBranchVal(userBranchId) ? userBranchId : 'branch-1';
+      assignedBranchName = !isPlaceholderBranchVal(userBranchName) ? userBranchName : 'Madhupur Sales Center';
+    }
+
+    const assignedCreatedBy = activeHeader.createdBy || existingBill?.createdBy || existingBill?.header?.createdBy || currentUser?.username || 'system';
+    const nowIso = new Date().toISOString();
+    const preservedSavedAt = existingBill?.savedAt || existingBill?.header?.date || nowIso;
+
+    const calculatedTotalCoils = cleanLines.reduce((acc, cur) => {
+      const qty = Number(cur.coilQty) || 0;
+      if (qty <= 0) return acc;
+      const unitLow = (cur.unit || '').trim().toLowerCase();
+      const descLow = (cur.itemDescription || '').trim().toLowerCase();
+      const isMeter = unitLow.includes('meter') || unitLow === 'mtr' || unitLow === 'm' || descLow.includes('arial') || descLow.includes('aerial') || /\bd-\s*1[12]\b/i.test(descLow);
+      if (isMeter) {
+        return acc + (qty / 100);
       }
-      
-      // Update authoritative in-memory ref and modification timestamp immediately
-      storedBillsRef.current = deduped;
-      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(deduped);
-      localSliceModifiedAtRef.current.storedBills = Date.now();
+      return acc + qty;
+    }, 0);
 
-      // Immediately persist to IndexedDB & light LocalStorage copy (prevents Android quota failures)
-      idbSaveFailoverData('polycables_stored_bills', deduped).catch(() => {});
-      const lightSavedBills = buildLightStoredBillsForStorage(deduped);
-      safeSetStorageItem('polycables_stored_bills', JSON.stringify(lightSavedBills), deduped);
-      safeSetStorageItem('polycables_stored_bills_cache', JSON.stringify(lightSavedBills.slice(0, 100)), deduped.slice(0, 100));
+    const finalSavedHeader: BillHeader = {
+      ...activeHeader,
+      billNo: billNoClean,
+      branchId: assignedBranchId,
+      branchName: assignedBranchName,
+      createdBy: assignedCreatedBy
+    };
 
-      // Instant local/server sync + debounced Firestore single-bill write (stored_bills/<id> only)
-      scheduleCloudSync(
-        { storedBills: deduped, _billUpserts: [billData], _skipFirestoreSlice: 'storedBills' },
-        true
-      );
-
-      return deduped;
+    const billData: StoredBill = cleanForFirestore({
+      id: billRecordId,
+      savedAt: preservedSavedAt,
+      updatedAt: nowIso,
+      company,
+      header: finalSavedHeader,
+      branchId: assignedBranchId,
+      branchName: assignedBranchName,
+      createdBy: assignedCreatedBy,
+      lines: cleanLines,
+      subtotal,
+      discountAmount,
+      grandTotal,
+      totalCoils: calculatedTotalCoils,
+      inWords,
+      isOfficeBill: activeHeader.isOfficeBill || false,
+      isDraft: isDraftBill,
+      status: isDraftBill ? 'draft' : 'saved',
+      ...(activeHeader.receivedCopy ? { receivedCopy: activeHeader.receivedCopy } : {}),
+      ...(activeHeader.receivedCopyName ? { receivedCopyName: activeHeader.receivedCopyName } : {}),
+      ...(activeHeader.receivedCopyDate ? { receivedCopyDate: activeHeader.receivedCopyDate } : {})
     });
+
+    // Place newly saved/edited bill at index 0 and filter out previous version of this record / same-branch duplicate
+    const assignedNorm = assignedBranchId.trim().toLowerCase() === 'branch-main' ? 'branch-1' : assignedBranchId.trim().toLowerCase();
+    const updatedList: StoredBill[] = [
+      billData,
+      ...prevBillsSnapshot.filter((b) => {
+        if (b.id === billRecordId) return false;
+        const obNo = (b.header?.billNo || '').trim().toLowerCase();
+        if (!obNo || obNo !== billNoClean.toLowerCase()) return true;
+        const bBr = String(b.header?.branchId || b.branchId || '').trim().toLowerCase();
+        const bBrNorm = bBr === 'branch-main' ? 'branch-1' : bBr;
+        return (
+          bBrNorm !== assignedNorm ||
+          Boolean(b.header?.isOfficeBill ?? b.isOfficeBill) !== Boolean(activeHeader.isOfficeBill) ||
+          Boolean(b.isDraft ?? b.header?.isDraft) !== isDraftBill
+        );
+      })
+    ];
+    const deduped = deduplicateBills(updatedList);
+
+    // Ensure newly saved or updated bill ID / bill number is never treated as deleted
+    const billId = billData.id;
+    const billNo = billData.header?.billNo;
+    const idsToRevive = [billId, billNo].filter(Boolean) as string[];
+    if (idsToRevive.length > 0) {
+      unrecordDeletedEntityIds(idsToRevive);
+      unrecordDeletedIdsLocally(idsToRevive);
+    }
+    markBillsDirty([billId]);
+
+    // Update authoritative in-memory ref, React state, and durable storage synchronously (outside React updater)
+    storedBillsRef.current = deduped;
+    lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(deduped);
+    localSliceModifiedAtRef.current.storedBills = Date.now();
+    setStoredBills(deduped);
+
+    // Immediately persist to IndexedDB & light LocalStorage copy (prevents Android quota failures)
+    idbSaveFailoverData('polycables_stored_bills', deduped).catch(() => {});
+    const lightSavedBills = buildLightStoredBillsForStorage(deduped);
+    safeSetStorageItem('polycables_stored_bills', JSON.stringify(lightSavedBills), deduped);
+    safeSetStorageItem('polycables_stored_bills_cache', JSON.stringify(lightSavedBills.slice(0, 100)), deduped.slice(0, 100));
+
+    // Instant local/server sync + debounced Firestore single-bill write (stored_bills/<id> only)
+    scheduleCloudSync(
+      { storedBills: deduped, _billUpserts: [billData], _skipFirestoreSlice: 'storedBills' },
+      true
+    );
 
     // Synchronously update editor state and local storage so browser refresh retains exact edited file
     setHeader(finalSavedHeader);
@@ -7119,6 +7596,11 @@ export default function App() {
 
     const billRecordId = `bill-imp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
 
+    const sanitizedImportedHeader = sanitizeBillPartyAndAddress(
+      importedHeader.partyName,
+      importedHeader.address
+    );
+
     const billData: StoredBill = cleanForFirestore({
       id: billRecordId,
       savedAt: nowIso,
@@ -7126,6 +7608,8 @@ export default function App() {
       company,
       header: {
         ...importedHeader,
+        partyName: sanitizedImportedHeader.partyName,
+        address: sanitizedImportedHeader.address,
         billNo: billNoClean,
         branchId: assignedBranchId,
         branchName: assignedBranchName,
@@ -7153,21 +7637,27 @@ export default function App() {
     setFocusedStoredBillId(billRecordId);
     setHasSavedCurrentBill(true);
 
-    // Save to storedBills state & persist via instant /api/sync + debounced single-bill Firestore write
-    setStoredBills((prev) => {
-      const updatedList = [billData, ...prev.filter((b) => b.id !== billRecordId)];
-      const deduped = deduplicateBills(updatedList);
-      storedBillsRef.current = deduped;
-      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(deduped);
-      localSliceModifiedAtRef.current.storedBills = Date.now();
+    unrecordDeletedEntityIds([billRecordId, billNoClean].filter(Boolean));
+    unrecordDeletedIdsLocally([billRecordId, billNoClean].filter(Boolean));
+    markBillsDirty([billRecordId]);
 
-      scheduleCloudSync(
-        { storedBills: deduped, _billUpserts: [billData], _skipFirestoreSlice: 'storedBills' },
-        true
-      );
+    // Save to storedBills state & durable local storage synchronously + instant /api/sync + Firestore single-bill write
+    const updatedImportedList = [billData, ...storedBillsRef.current.filter((b) => b.id !== billRecordId)];
+    const dedupedImported = deduplicateBills(updatedImportedList);
+    storedBillsRef.current = dedupedImported;
+    lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(dedupedImported);
+    localSliceModifiedAtRef.current.storedBills = Date.now();
+    setStoredBills(dedupedImported);
 
-      return deduped;
-    });
+    idbSaveFailoverData('polycables_stored_bills', dedupedImported).catch(() => {});
+    const lightImportedBills = buildLightStoredBillsForStorage(dedupedImported);
+    safeSetStorageItem('polycables_stored_bills', JSON.stringify(lightImportedBills), dedupedImported);
+    safeSetStorageItem('polycables_stored_bills_cache', JSON.stringify(lightImportedBills.slice(0, 100)), dedupedImported.slice(0, 100));
+
+    scheduleCloudSync(
+      { storedBills: dedupedImported, _billUpserts: [billData], _skipFirestoreSlice: 'storedBills' },
+      true
+    );
 
     // Never auto-create extra parties on bill import; only update existing party metadata if already present
     if (!importedHeader.isDraft && importedHeader.partyName && importedHeader.partyName.trim()) {
@@ -7283,21 +7773,203 @@ export default function App() {
     });
   };
 
+  // Date-Range Cloud & Local Purge (ONLY executed after verified local JSON backup download)
+  const handlePurgeDateRangeData = async (payload: {
+    startDate: string;
+    endDate: string;
+    idsByModule: {
+      storedBills?: string[];
+      collections?: string[];
+      expenses?: string[];
+      bankDeposits?: string[];
+      deliveryChallans?: string[];
+      stockReturns?: string[];
+      factoryImports?: string[];
+      colorExchanges?: string[];
+      conveyances?: string[];
+      requisitions?: string[];
+      closings?: string[];
+    };
+  }) => {
+    const idsMap = payload?.idsByModule || {};
+    const purgedBills = (idsMap.storedBills || []).map(String).filter(Boolean);
+    const purgedColls = (idsMap.collections || []).map(String).filter(Boolean);
+    const purgedExps = (idsMap.expenses || []).map(String).filter(Boolean);
+    const purgedDeps = (idsMap.bankDeposits || []).map(String).filter(Boolean);
+    const purgedChallans = (idsMap.deliveryChallans || []).map(String).filter(Boolean);
+    const purgedReturns = (idsMap.stockReturns || []).map(String).filter(Boolean);
+    const purgedImports = (idsMap.factoryImports || []).map(String).filter(Boolean);
+    const purgedColorEx = (idsMap.colorExchanges || []).map(String).filter(Boolean);
+    const purgedConvs = (idsMap.conveyances || []).map(String).filter(Boolean);
+    const purgedReqs = (idsMap.requisitions || []).map(String).filter(Boolean);
+    const purgedClosings = (idsMap.closings || []).map(String).filter(Boolean);
+
+    const allPurgedIds = Array.from(
+      new Set([
+        ...purgedBills,
+        ...purgedColls,
+        ...purgedExps,
+        ...purgedDeps,
+        ...purgedChallans,
+        ...purgedReturns,
+        ...purgedImports,
+        ...purgedColorEx,
+        ...purgedConvs,
+        ...purgedReqs,
+        ...purgedClosings
+      ])
+    );
+    if (allPurgedIds.length === 0) return;
+
+    recordDeletedEntityIds(allPurgedIds);
+    const currentDeleted = getGlobalDeletedIds();
+    const syncPatch: Record<string, any> = {
+      _isDeleteOperation: true,
+      deletedEntityIds: currentDeleted
+    };
+
+    const filterOutIds = <T extends { id?: any }>(list: T[], idList: string[]): T[] => {
+      if (idList.length === 0) return list;
+      const set = new Set(idList);
+      return list.filter((x) => !x?.id || !set.has(String(x.id)));
+    };
+
+    if (purgedBills.length > 0) {
+      const nextBills = filterOutIds(storedBillsRef.current, purgedBills);
+      storedBillsRef.current = nextBills;
+      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(nextBills);
+      setStoredBills(nextBills);
+      safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(nextBills)), nextBills);
+      idbSaveFailoverData('polycables_stored_bills', nextBills).catch(() => {});
+      syncPatch.storedBills = nextBills;
+      syncPatch._billDeletes = purgedBills;
+      syncPatch._replaceStoredBills = true;
+    }
+    if (purgedColls.length > 0) {
+      const next = filterOutIds(collectionsRef.current, purgedColls);
+      collectionsRef.current = next;
+      lastSyncedSliceJsonRef.current.collections = JSON.stringify(next);
+      setCollections(next);
+      safeSetStorageItem('polycables_collections', JSON.stringify(next), next);
+      syncPatch.collections = next;
+    }
+    if (purgedExps.length > 0) {
+      const next = filterOutIds(expensesRef.current, purgedExps);
+      expensesRef.current = next;
+      lastSyncedSliceJsonRef.current.expenses = JSON.stringify(next);
+      setExpenses(next);
+      safeSetStorageItem('polycables_expenses', JSON.stringify(next), next);
+      syncPatch.expenses = next;
+    }
+    if (purgedDeps.length > 0) {
+      const next = filterOutIds(bankDepositsRef.current, purgedDeps);
+      bankDepositsRef.current = next;
+      lastSyncedSliceJsonRef.current.bankDeposits = JSON.stringify(next);
+      setBankDeposits(next);
+      safeSetStorageItem('polycables_bank_deposits', JSON.stringify(next), next);
+      idbSaveFailoverData('polycables_bank_deposits', next).catch(() => {});
+      syncPatch.bankDeposits = next;
+    }
+    if (purgedChallans.length > 0) {
+      const next = filterOutIds(deliveryChallansRef.current, purgedChallans);
+      deliveryChallansRef.current = next;
+      lastSyncedSliceJsonRef.current.deliveryChallans = JSON.stringify(next);
+      setDeliveryChallans(next);
+      safeSetStorageItem('polycables_delivery_challans', JSON.stringify(next), next);
+      syncPatch.deliveryChallans = next;
+    }
+    if (purgedReturns.length > 0) {
+      const next = filterOutIds(stockReturnsRef.current, purgedReturns);
+      stockReturnsRef.current = next;
+      lastSyncedSliceJsonRef.current.stockReturns = JSON.stringify(next);
+      setStockReturns(next);
+      safeSetStorageItem('polycables_stock_returns', JSON.stringify(next), next);
+      syncPatch.stockReturns = next;
+    }
+    if (purgedImports.length > 0) {
+      const next = filterOutIds(factoryImportsRef.current, purgedImports);
+      factoryImportsRef.current = next;
+      lastSyncedSliceJsonRef.current.factoryImports = JSON.stringify(next);
+      setFactoryImports(next);
+      safeSetStorageItem('polycables_factory_imports', JSON.stringify(next), next);
+      syncPatch.factoryImports = next;
+    }
+    if (purgedColorEx.length > 0) {
+      const next = filterOutIds(colorExchangesRef.current, purgedColorEx);
+      colorExchangesRef.current = next;
+      lastSyncedSliceJsonRef.current.colorExchanges = JSON.stringify(next);
+      setColorExchanges(next);
+      safeSetStorageItem('polycables_color_exchanges', JSON.stringify(next), next);
+      syncPatch.colorExchanges = next;
+    }
+    if (purgedConvs.length > 0) {
+      const next = filterOutIds(conveyancesRef.current, purgedConvs);
+      conveyancesRef.current = next;
+      lastSyncedSliceJsonRef.current.conveyances = JSON.stringify(next);
+      setConveyances(next);
+      safeSetStorageItem('polycables_conveyances', JSON.stringify(next), next);
+      idbSaveFailoverData('polycables_conveyances', next).catch(() => {});
+      syncPatch.conveyances = next;
+    }
+    if (purgedReqs.length > 0) {
+      const next = filterOutIds(requisitionsRef.current, purgedReqs);
+      requisitionsRef.current = next;
+      lastSyncedSliceJsonRef.current.requisitions = JSON.stringify(next);
+      setRequisitions(next);
+      safeSetStorageItem('polycables_requisitions', JSON.stringify(next), next);
+      syncPatch.requisitions = next;
+    }
+    if (purgedClosings.length > 0) {
+      const next = filterOutIds(closingsRef.current, purgedClosings);
+      closingsRef.current = next;
+      lastSyncedSliceJsonRef.current.closings = JSON.stringify(next);
+      setClosings(next);
+      safeSetStorageItem('polycables_closings', JSON.stringify(next), next);
+      syncPatch.closings = next;
+    }
+
+    if (getConfiguredLocalServerUrl()) {
+      localServerPushDelete(clientSyncIdRef.current, allPurgedIds, { type: 'date_range_purge' }).catch(() => {});
+    }
+    fetch('/api/sync/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: clientSyncIdRef.current,
+        ids: allPurgedIds,
+        type: 'date_range_purge'
+      })
+    }).catch(() => {});
+
+    scheduleCloudSync(syncPatch, true);
+  };
+
   // Restore All Data from Backup Package - Applies snapshot cleanly across local state, IndexedDB, Server Sync Hub, and Firestore without blocking UI
   const handleRestoreAllData = (dataPkg: BackupDataPackage) => {
     try {
       if (!dataPkg || !dataPkg.data) return;
+      const d = dataPkg.data as any;
+      const isDateRangeBackup = Boolean(
+        (dataPkg as any).isDateRangeBackup ||
+        dataPkg.backupType === 'date_range' ||
+        (dataPkg as any).dateRange ||
+        d._isDateRangeBackup
+      );
       const restoreNow = Date.now();
+      const restoreEpoch = Math.max(restoreNow, restoreEpochRef.current + 1);
+      restoreEpochRef.current = restoreEpoch;
       lastRestoreTimestampRef.current = restoreNow;
       isSyncingFromRemote.current = true;
       isRestoringFirestoreRef.current = true;
+      clearDirtyBillIds();
       try {
+        localStorage.setItem('polycables_restore_epoch', String(restoreEpoch));
         localStorage.setItem('polycables_last_restore_time', String(restoreNow));
       } catch {}
-      const d = dataPkg.data as any;
       const present: Record<string, boolean> | undefined = d._presentModules;
 
-      // 0. Clear pending sync/retry queues and all tombstones BEFORE restoring so stale caches/queues cannot overwrite backup data
+      // 0. Clear pending sync/retry queues; for Full Restore also clear all tombstones BEFORE restoring.
+      // For Date-Range Restore, ONLY un-tombstone IDs present in the date-range backup (never wipe unrelated tombstones or outside-range data).
       clearFirestoreRetryQueue();
       clearServerSyncRetryQueue();
       clearInMemoryFailoverQueue();
@@ -7306,20 +7978,49 @@ export default function App() {
       pendingFirestoreBillUpsertsRef.current.clear();
       pendingFirestoreBillDeletesRef.current.clear();
       lastFirestoreSliceJsonRef.current = {};
-      lastFetchedSliceVersionsRef.current = {};
-      lastFirestoreDeletedIdsJsonRef.current = '[]';
-      resetGlobalDeletedIds();
-      try {
-        localStorage.removeItem('polycables_global_deleted_ids');
-        localStorage.removeItem('polycables_deleted_entity_ids');
-        localStorage.removeItem('polycables_deleted_item_ids');
-        localStorage.removeItem('polycables_deleted_salespersons');
-        localStorage.removeItem('polycables_deleted_snapshot_ids');
-        localStorage.removeItem('polycables_recently_restored_ids');
-        for (const tk of ALL_TRASH_STORAGE_KEYS) {
-          localStorage.removeItem(tk);
+      const preStampedVersions: Record<string, number> = {};
+      knownSliceKeysRef.current.forEach((sk) => {
+        preStampedVersions[sk] = restoreEpoch;
+      });
+      lastFetchedSliceVersionsRef.current = { ...preStampedVersions };
+      knownSliceVersionsRef.current = { ...preStampedVersions };
+      if (!isDateRangeBackup) {
+        lastFirestoreDeletedIdsJsonRef.current = '[]';
+        resetGlobalDeletedIds();
+        try {
+          localStorage.removeItem('polycables_global_deleted_ids');
+          localStorage.removeItem('polycables_deleted_entity_ids');
+          localStorage.removeItem('polycables_deleted_item_ids');
+          localStorage.removeItem('polycables_deleted_salespersons');
+          localStorage.removeItem('polycables_deleted_snapshot_ids');
+          localStorage.removeItem('polycables_recently_restored_ids');
+          for (const tk of ALL_TRASH_STORAGE_KEYS) {
+            localStorage.removeItem(tk);
+          }
+        } catch (_) {}
+      }
+
+      const mergeByIdNonDup = <T extends { id?: any }>(existingArr: T[], incomingArr: T[]): T[] => {
+        const map = new Map<string, T>();
+        const anon: T[] = [];
+        for (const item of existingArr) {
+          if (item && typeof item === 'object' && item.id) {
+            map.set(String(item.id), item);
+          } else if (item && typeof item === 'object') {
+            anon.push(item);
+          }
         }
-      } catch (_) {}
+        for (const item of incomingArr) {
+          if (item && typeof item === 'object' && item.id) {
+            if (!map.has(String(item.id))) {
+              map.set(String(item.id), item);
+            }
+          } else if (item && typeof item === 'object') {
+            anon.push(item);
+          }
+        }
+        return [...Array.from(map.values()), ...anon];
+      };
 
       const hasMod = (key: string, arrCandidate: any, altKeys: string[] = []): boolean => {
         if (present && typeof present === 'object') {
@@ -7351,62 +8052,80 @@ export default function App() {
       };
 
       // 1. Prepare target datasets (preserving current data when module is omitted from partial backup, and sanitizing branches/users)
+      const rawPriceSnapsEarly = Array.isArray(d.priceSnapshots) ? d.priceSnapshots : (Array.isArray(d.price_snapshots) ? d.price_snapshots : undefined);
+      const earlyNormalizedSnaps = Array.isArray(rawPriceSnapsEarly) ? normalizePriceSnapshots(rawPriceSnapsEarly) : undefined;
       const rawItems = Array.isArray(d.items) ? d.items : (Array.isArray(d.masterItems) ? d.masterItems : (Array.isArray(d.products) ? d.products : undefined));
-      const targetItems = hasMod('items', rawItems, ['masterItems', 'products']) && Array.isArray(rawItems)
-        ? rawItems.filter((x: any) => x && typeof x === 'object')
+      const baseTargetItems = hasMod('items', rawItems, ['masterItems', 'products']) && Array.isArray(rawItems)
+        ? (isDateRangeBackup ? mergeByIdNonDup(items, rawItems.filter((x: any) => x && typeof x === 'object')) : rawItems.filter((x: any) => x && typeof x === 'object'))
         : items;
-      const rawParties = Array.isArray(d.parties) ? d.parties : (Array.isArray(d.customers) ? d.customers : (Array.isArray(d.clients) ? d.clients : undefined));
-      const targetParties = hasMod('parties', rawParties, ['parties', 'customers', 'clients']) && Array.isArray(rawParties)
-        ? sanitizeAndDeduplicateParties(rawParties.filter((x: any) => x && typeof x === 'object'))
-        : parties;
+      const targetItems =
+        earlyNormalizedSnaps && earlyNormalizedSnaps.some((s) => s?.isActive)
+          ? reconcileCatalogItemsWithActiveSnapshot(baseTargetItems, earlyNormalizedSnaps).items
+          : baseTargetItems;
       const rawSp = Array.isArray(d.salespersons) ? d.salespersons : (Array.isArray(d.users) ? d.users : (Array.isArray(d.salesmen) ? d.salesmen : undefined));
       const targetSalespersons = hasMod('salespersons', rawSp, ['salespersons', 'users', 'salesmen']) && Array.isArray(rawSp)
-        ? sanitizeSalespersonsList(rawSp.filter((x: any) => x && typeof x === 'object'))
+        ? sanitizeSalespersonsList(isDateRangeBackup ? mergeByIdNonDup(salespersons, rawSp.filter((x: any) => x && typeof x === 'object')) : rawSp.filter((x: any) => x && typeof x === 'object'))
         : salespersons;
+      const rawParties = Array.isArray(d.parties) ? d.parties : (Array.isArray(d.customers) ? d.customers : (Array.isArray(d.clients) ? d.clients : undefined));
+      const targetParties = hasMod('parties', rawParties, ['parties', 'customers', 'clients']) && Array.isArray(rawParties)
+        ? (() => {
+            const cleanIncoming = rawParties.filter((x: any) => x && typeof x === 'object');
+            if (isDateRangeBackup) {
+              const { uniqueParties } = partitionPartiesByCompositeDuplicate(cleanIncoming, parties, targetSalespersons);
+              return sanitizeAndDeduplicateParties([...parties, ...uniqueParties]);
+            }
+            const { uniqueParties } = partitionPartiesByCompositeDuplicate(cleanIncoming, [], targetSalespersons);
+            return sanitizeAndDeduplicateParties(uniqueParties);
+          })()
+        : parties;
       const rawBillsArr = Array.isArray(d.storedBills) ? d.storedBills : (Array.isArray(d.stored_bills) ? d.stored_bills : (Array.isArray(d.bills) ? d.bills : (Array.isArray(d.invoices) ? d.invoices : undefined)));
+      const cleanRawBills = Array.isArray(rawBillsArr) ? rawBillsArr.filter((x: any) => x && typeof x === 'object') : [];
       const targetStoredBills = hasMod('storedBills', rawBillsArr, ['storedBills', 'stored_bills', 'bills', 'invoices']) && Array.isArray(rawBillsArr)
-        ? deduplicateBills(rawBillsArr.filter((x: any) => x && typeof x === 'object'))
+        ? deduplicateBills(isDateRangeBackup ? mergeByIdNonDup(storedBills, cleanRawBills) : cleanRawBills)
         : storedBills;
       const rawImports = Array.isArray(d.factoryImports) ? d.factoryImports : (Array.isArray(d.factory_imports) ? d.factory_imports : (Array.isArray(d.imports) ? d.imports : undefined));
       const targetFactoryImports = hasMod('factoryImports', rawImports, ['factoryImports', 'factory_imports', 'imports']) && Array.isArray(rawImports)
-        ? rawImports.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(factoryImports, rawImports.filter((x: any) => x && typeof x === 'object')) : rawImports.filter((x: any) => x && typeof x === 'object'))
         : factoryImports;
       const rawReturns = Array.isArray(d.stockReturns) ? d.stockReturns : (Array.isArray(d.stock_returns) ? d.stock_returns : (Array.isArray(d.returns) ? d.returns : undefined));
       const targetStockReturns = hasMod('stockReturns', rawReturns, ['stockReturns', 'stock_returns', 'returns', 'challansAndReturns']) && Array.isArray(rawReturns)
-        ? rawReturns.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(stockReturns, rawReturns.filter((x: any) => x && typeof x === 'object')) : rawReturns.filter((x: any) => x && typeof x === 'object'))
         : stockReturns;
       const rawChallans = Array.isArray(d.deliveryChallans) ? d.deliveryChallans : (Array.isArray(d.delivery_challans) ? d.delivery_challans : (Array.isArray(d.challans) ? d.challans : undefined));
       const targetDeliveryChallans = hasMod('deliveryChallans', rawChallans, ['deliveryChallans', 'delivery_challans', 'challans', 'challansAndReturns']) && Array.isArray(rawChallans)
-        ? rawChallans.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(deliveryChallans, rawChallans.filter((x: any) => x && typeof x === 'object')) : rawChallans.filter((x: any) => x && typeof x === 'object'))
         : deliveryChallans;
       const rawColorEx = Array.isArray(d.colorExchanges) ? d.colorExchanges : (Array.isArray(d.color_exchanges) ? d.color_exchanges : undefined);
       const targetColorExchanges = hasMod('colorExchanges', rawColorEx, ['colorExchanges', 'color_exchanges']) && Array.isArray(rawColorEx)
-        ? rawColorEx.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(colorExchanges, rawColorEx.filter((x: any) => x && typeof x === 'object')) : rawColorEx.filter((x: any) => x && typeof x === 'object'))
         : colorExchanges;
       const rawExpenses = Array.isArray(d.expenses) ? d.expenses : (Array.isArray(d.monthlyExpenses) ? d.monthlyExpenses : (Array.isArray(d.monthlyExpense) ? d.monthlyExpense : undefined));
       const targetExpenses = hasMod('expenses', rawExpenses, ['expenses', 'monthlyExpense', 'expenseEntryLog', 'monthlyExpenses']) && Array.isArray(rawExpenses)
-        ? rawExpenses.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(expenses, rawExpenses.filter((x: any) => x && typeof x === 'object')) : rawExpenses.filter((x: any) => x && typeof x === 'object'))
         : expenses;
       const targetConveyances = hasMod('conveyances', d.conveyances, ['conveyances']) && Array.isArray(d.conveyances)
-        ? d.conveyances.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(conveyances, d.conveyances.filter((x: any) => x && typeof x === 'object')) : d.conveyances.filter((x: any) => x && typeof x === 'object'))
         : conveyances;
 
       const rawColl = Array.isArray(d.collections) ? d.collections : (Array.isArray(d.collectionList) ? d.collectionList : (Array.isArray(d.moneyReceipts) ? d.moneyReceipts : (Array.isArray(d.mrs) ? d.mrs : undefined)));
       const targetCollections = hasMod('collections', rawColl, ['collectionList', 'collections', 'moneyReceipts', 'mrs']) && Array.isArray(rawColl)
-        ? rawColl.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(collections, rawColl.filter((x: any) => x && typeof x === 'object')) : rawColl.filter((x: any) => x && typeof x === 'object'))
         : collections;
 
       const rawBankDeposits = Array.isArray(d.bankDeposits) ? d.bankDeposits : (Array.isArray(d.bank_deposits) ? d.bank_deposits : (Array.isArray(d.deposits) ? d.deposits : (Array.isArray(d.depositHistory) ? d.depositHistory : undefined)));
-      const targetBankDeposits = hasMod('bankDeposits', rawBankDeposits, ['depositHistory', 'bankDeposits', 'deposits', 'bank_deposits']) && Array.isArray(rawBankDeposits)
+      const cleanInBankDeps = Array.isArray(rawBankDeposits)
         ? rawBankDeposits.filter((dp: any) => dp && typeof dp === 'object' && !dp.isAutoDeposit && !String(dp.id || '').startsWith('auto-ho-'))
+        : [];
+      const targetBankDeposits = hasMod('bankDeposits', rawBankDeposits, ['depositHistory', 'bankDeposits', 'deposits', 'bank_deposits']) && Array.isArray(rawBankDeposits)
+        ? (isDateRangeBackup ? mergeByIdNonDup(bankDeposits, cleanInBankDeps) : cleanInBankDeps)
         : bankDeposits;
 
       const rawBranches = Array.isArray(d.branches) ? d.branches : (Array.isArray(d.salesCenters) ? d.salesCenters : (Array.isArray(d.sales_centers) ? d.sales_centers : undefined));
       const targetBranches = hasMod('branches', rawBranches, ['branches', 'salesCenters', 'sales_centers']) && Array.isArray(rawBranches) && rawBranches.length > 0
-        ? sanitizeAndSortBranches(rawBranches.filter((x: any) => x && typeof x === 'object'))
+        ? sanitizeAndSortBranches(isDateRangeBackup ? mergeByIdNonDup(branches, rawBranches.filter((x: any) => x && typeof x === 'object')) : rawBranches.filter((x: any) => x && typeof x === 'object'))
         : sanitizeAndSortBranches(branches);
       const targetRequisitions = hasMod('requisitions', d.requisitions, ['requisitions']) && Array.isArray(d.requisitions)
-        ? d.requisitions.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(requisitions, d.requisitions.filter((x: any) => x && typeof x === 'object')) : d.requisitions.filter((x: any) => x && typeof x === 'object'))
         : requisitions;
       const targetCompany = d.company && typeof d.company === 'object' && d.company.name ? d.company : (company || defaultCompany);
       const targetHeader = d.header && typeof d.header === 'object' && d.header.billNo ? d.header : (header || defaultHeader);
@@ -7416,7 +8135,7 @@ export default function App() {
 
       const rawClosings = Array.isArray(d.closings) ? d.closings : (Array.isArray(d.cashInHand) ? d.cashInHand : undefined);
       const targetClosings = hasMod('closings', rawClosings, ['cashInHand', 'closings']) && Array.isArray(rawClosings)
-        ? rawClosings.filter((x: any) => x && typeof x === 'object')
+        ? (isDateRangeBackup ? mergeByIdNonDup(closings, rawClosings.filter((x: any) => x && typeof x === 'object')) : rawClosings.filter((x: any) => x && typeof x === 'object'))
         : closings;
       const targetTrashedItems = hasMod('trashedItems', d.trashedItems) && Array.isArray(d.trashedItems) ? d.trashedItems.filter(Boolean) : [];
       const targetTrashedParties = hasMod('trashedParties', d.trashedParties) && Array.isArray(d.trashedParties) ? d.trashedParties.filter(Boolean) : [];
@@ -7433,7 +8152,7 @@ export default function App() {
 
       const reconciledTargetCollections = targetCollections;
 
-      // 1.5. Collect all restored primary entity IDs & mark them restored locally
+      // 1.5. Collect restored entity IDs & un-tombstone them locally and remotely
       const allRestoredIds: string[] = [];
       const collectIds = (arr: any[]) => {
         if (!Array.isArray(arr)) return;
@@ -7445,23 +8164,43 @@ export default function App() {
           }
         }
       };
-      collectIds(targetItems);
-      collectIds(targetParties);
-      collectIds(targetSalespersons);
-      collectIds(targetStoredBills);
-      collectIds(targetFactoryImports);
-      collectIds(targetStockReturns);
-      collectIds(targetDeliveryChallans);
-      collectIds(targetColorExchanges);
-      collectIds(targetExpenses);
-      collectIds(targetConveyances);
-      collectIds(reconciledTargetCollections);
-      collectIds(targetBankDeposits);
-      collectIds(targetBranches);
-      collectIds(targetRequisitions);
-      collectIds(targetClosings);
+      if (isDateRangeBackup) {
+        collectIds(cleanRawBills);
+        collectIds(Array.isArray(rawColl) ? rawColl : []);
+        collectIds(Array.isArray(rawExpenses) ? rawExpenses : []);
+        collectIds(cleanInBankDeps);
+        collectIds(Array.isArray(rawChallans) ? rawChallans : []);
+        collectIds(Array.isArray(rawReturns) ? rawReturns : []);
+        collectIds(Array.isArray(rawImports) ? rawImports : []);
+        collectIds(Array.isArray(rawColorEx) ? rawColorEx : []);
+        collectIds(Array.isArray(d.conveyances) ? d.conveyances : []);
+        collectIds(Array.isArray(d.requisitions) ? d.requisitions : []);
+        collectIds(Array.isArray(rawClosings) ? rawClosings : []);
+        collectIds(Array.isArray(rawItems) ? rawItems : []);
+        collectIds(Array.isArray(rawParties) ? rawParties : []);
+      } else {
+        collectIds(targetItems);
+        collectIds(targetParties);
+        collectIds(targetSalespersons);
+        collectIds(targetStoredBills);
+        collectIds(targetFactoryImports);
+        collectIds(targetStockReturns);
+        collectIds(targetDeliveryChallans);
+        collectIds(targetColorExchanges);
+        collectIds(targetExpenses);
+        collectIds(targetConveyances);
+        collectIds(reconciledTargetCollections);
+        collectIds(targetBankDeposits);
+        collectIds(targetBranches);
+        collectIds(targetRequisitions);
+        collectIds(targetClosings);
+      }
 
       unrecordDeletedIdsLocally(allRestoredIds);
+      if (isDateRangeBackup && allRestoredIds.length > 0) {
+        unrecordDeletedEntityIds(allRestoredIds);
+        removeIdsFromAllTrashStorages(allRestoredIds);
+      }
 
       // 2. Overwrite React state & Refs immediately so UI renders restored records smoothly
       itemsRef.current = targetItems;
@@ -7563,10 +8302,12 @@ export default function App() {
         safeSetStorageItem('polycables_bank_list', JSON.stringify(targetBankList), targetBankList);
         safeSetStorageItem('polycables_account_list', JSON.stringify(targetAccountList), targetAccountList);
         safeSetStorageItem('polycables_deleted_auto_deposits', JSON.stringify(targetDeletedAutoDeposits), targetDeletedAutoDeposits);
-        safeSetStorageItem('polycables_trashed_items', JSON.stringify(targetTrashedItems), targetTrashedItems);
-        safeSetStorageItem('polycables_trashed_parties', JSON.stringify(targetTrashedParties), targetTrashedParties);
-        safeSetStorageItem('polycables_trashed_collections', JSON.stringify(targetTrashedCollections), targetTrashedCollections);
-        safeSetStorageItem('polycables_trashed_challans', JSON.stringify(targetTrashedChallans), targetTrashedChallans);
+        if (!isDateRangeBackup) {
+          safeSetStorageItem('polycables_trashed_items', JSON.stringify(targetTrashedItems), targetTrashedItems);
+          safeSetStorageItem('polycables_trashed_parties', JSON.stringify(targetTrashedParties), targetTrashedParties);
+          safeSetStorageItem('polycables_trashed_collections', JSON.stringify(targetTrashedCollections), targetTrashedCollections);
+          safeSetStorageItem('polycables_trashed_challans', JSON.stringify(targetTrashedChallans), targetTrashedChallans);
+        }
         safeSetStorageItem('polycables_ordered_categories', JSON.stringify(targetOrderedCategories), targetOrderedCategories);
         safeSetStorageItem('polycables_custom_categories', JSON.stringify(targetCustomCategories), targetCustomCategories);
         if (targetPriceSnapshots && targetPriceSnapshots.length > 0) {
@@ -7599,45 +8340,76 @@ export default function App() {
           safeSetStorageItem('app_admin_password', d.adminPassword);
         }
 
-        // 4. Force cloud database full overwrite across chunked slices (stays well under 1 MiB limit per doc)
-        const fullCloudState: Record<string, any> = {
-          _isRestore: true,
-          _forceClear: true,
-          _forceEmpty: true,
-          _itemsCleared: targetItems.length === 0,
-          _replaceStoredBills: true,
-          _replaceItems: true,
-          itemsVersion: restoreItemsVer,
-          deletedEntityIds: [],
-          restoredEntityIds: allRestoredIds,
-          items: targetItems,
-          specialItems: specialItemsList,
-          parties: targetParties,
-          salespersons: targetSalespersons,
-          storedBills: targetStoredBills,
-          factoryImports: targetFactoryImports,
-          stockReturns: targetStockReturns,
-          deliveryChallans: targetDeliveryChallans,
-          colorExchanges: targetColorExchanges,
-          expenses: targetExpenses,
-          conveyances: targetConveyances,
-          collections: reconciledTargetCollections,
-          bankDeposits: targetBankDeposits,
-          branches: targetBranches,
-          requisitions: targetRequisitions,
-          closings: targetClosings,
-          company: targetCompany,
-          header: targetHeader,
-          bankList: targetBankList,
-          accountList: targetAccountList,
-          orderedCategories: targetOrderedCategories,
-          customCategories: targetCustomCategories,
-          deletedCategories: targetDeletedCategories,
-          deletedAutoDeposits: targetDeletedAutoDeposits,
-          ...(targetPriceSnapshots ? { priceSnapshots: targetPriceSnapshots, _replacePriceSnapshots: true } : {}),
-          ...(d.categoryNumbers && typeof d.categoryNumbers === 'object' ? { categoryNumbers: d.categoryNumbers, _replaceCategoryNumbers: true } : {}),
-          ...(Array.isArray(d.expenseCategories) ? { expenseCategories: d.expenseCategories } : {})
-        };
+        const restoredIdSet = new Set(allRestoredIds.map((id) => String(id).toLowerCase().trim()));
+        const remainingDeletedIds = isDateRangeBackup
+          ? getGlobalDeletedIds().filter((id) => !restoredIdSet.has(String(id).toLowerCase().trim()))
+          : [];
+
+        // 4. Sync to Local Server & Cloud Firestore cleanly (Full Replace for full backup; Non-destructive Upsert for Date-Range backup)
+        const fullCloudState: Record<string, any> = isDateRangeBackup
+          ? {
+              _isRestore: true,
+              _isDateRangeRestore: true,
+              _restoreEpoch: restoreEpoch,
+              _replaceAll: false,
+              _forceClear: false,
+              _forceEmpty: false,
+              _replaceStoredBills: false,
+              _replaceItems: false,
+              deletedEntityIds: remainingDeletedIds,
+              restoredEntityIds: allRestoredIds,
+              storedBills: targetStoredBills,
+              factoryImports: targetFactoryImports,
+              stockReturns: targetStockReturns,
+              deliveryChallans: targetDeliveryChallans,
+              colorExchanges: targetColorExchanges,
+              expenses: targetExpenses,
+              conveyances: targetConveyances,
+              collections: reconciledTargetCollections,
+              bankDeposits: targetBankDeposits,
+              requisitions: targetRequisitions,
+              closings: targetClosings
+            }
+          : {
+              _isRestore: true,
+              _restoreEpoch: restoreEpoch,
+              _replaceAll: true,
+              _forceClear: true,
+              _forceEmpty: true,
+              _itemsCleared: targetItems.length === 0,
+              _replaceStoredBills: true,
+              _replaceItems: true,
+              itemsVersion: restoreItemsVer,
+              deletedEntityIds: [],
+              restoredEntityIds: allRestoredIds,
+              items: targetItems,
+              specialItems: specialItemsList,
+              parties: targetParties,
+              salespersons: targetSalespersons,
+              storedBills: targetStoredBills,
+              factoryImports: targetFactoryImports,
+              stockReturns: targetStockReturns,
+              deliveryChallans: targetDeliveryChallans,
+              colorExchanges: targetColorExchanges,
+              expenses: targetExpenses,
+              conveyances: targetConveyances,
+              collections: reconciledTargetCollections,
+              bankDeposits: targetBankDeposits,
+              branches: targetBranches,
+              requisitions: targetRequisitions,
+              closings: targetClosings,
+              company: targetCompany,
+              header: targetHeader,
+              bankList: targetBankList,
+              accountList: targetAccountList,
+              orderedCategories: targetOrderedCategories,
+              customCategories: targetCustomCategories,
+              deletedCategories: targetDeletedCategories,
+              deletedAutoDeposits: targetDeletedAutoDeposits,
+              ...(targetPriceSnapshots ? { priceSnapshots: targetPriceSnapshots, _replacePriceSnapshots: true } : {}),
+              ...(d.categoryNumbers && typeof d.categoryNumbers === 'object' ? { categoryNumbers: d.categoryNumbers, _replaceCategoryNumbers: true } : {}),
+              ...(Array.isArray(d.expenseCategories) ? { expenseCategories: d.expenseCategories } : {})
+            };
 
         for (const [sk, sv] of Object.entries(fullCloudState)) {
           if (sk.startsWith('_')) continue;
@@ -7647,15 +8419,20 @@ export default function App() {
           } catch {}
         }
 
+        const restorePayload = {
+          clientId: clientSyncIdRef.current,
+          ids: allRestoredIds,
+          type: isDateRangeBackup ? 'date_range' : 'all',
+          restoredItems: fullCloudState
+        };
+
+        if (getConfiguredLocalServerUrl()) {
+          localServerPushRestore(restorePayload).catch(() => {});
+        }
         fetch('/api/sync/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            clientId: clientSyncIdRef.current,
-            ids: allRestoredIds,
-            type: 'all',
-            restoredItems: fullCloudState
-          })
+          body: JSON.stringify(restorePayload)
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((resJson) => {
@@ -7703,8 +8480,11 @@ export default function App() {
     const rawBranchId = bill.header?.branchId || bill.branchId;
     const normBranchId = rawBranchId === 'branch-main' ? 'branch-1' : (rawBranchId || 'branch-1');
     const rawBranchName = bill.header?.branchName || bill.branchName || 'Madhupur Sales Center';
+    const sanitizedLoaded = sanitizeBillPartyAndAddress(bill.header?.partyName, bill.header?.address);
     const newHeader: BillHeader = {
       ...bill.header,
+      partyName: sanitizedLoaded.partyName,
+      address: sanitizedLoaded.address,
       branchId: normBranchId,
       branchName: rawBranchName,
       receivedCopy: bill.receivedCopy || bill.header.receivedCopy,
@@ -7737,45 +8517,42 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
-    setStoredBills((prev) => {
-      let changedBill: StoredBill | null = null;
-      const updatedRaw = prev.map((b) => {
-        if (b.id === billId) {
-          changedBill = {
-            ...b,
+    let changedBillForCopy: StoredBill | null = null;
+    const updatedRawForCopy = storedBillsRef.current.map((b) => {
+      if (b.id === billId) {
+        changedBillForCopy = {
+          ...b,
+          updatedAt: nowIso,
+          receivedCopy,
+          receivedCopyName,
+          receivedCopyDate,
+          header: {
+            ...b.header,
             updatedAt: nowIso,
             receivedCopy,
             receivedCopyName,
-            receivedCopyDate,
-            header: {
-              ...b.header,
-              updatedAt: nowIso,
-              receivedCopy,
-              receivedCopyName,
-              receivedCopyDate
-            }
-          };
-          return changedBill;
-        }
-        return b;
-      });
-      const updated = deduplicateBills(updatedRaw);
-
-      storedBillsRef.current = updated;
-      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updated);
-      localSliceModifiedAtRef.current.storedBills = Date.now();
-      idbSaveFailoverData('polycables_stored_bills', updated).catch(() => {});
-      safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updated)), updated);
-      scheduleCloudSync(
-        {
-          storedBills: updated,
-          ...(changedBill ? { _billUpserts: [changedBill], _skipFirestoreSlice: 'storedBills' } : {})
-        },
-        true
-      );
-
-      return updated;
+            receivedCopyDate
+          }
+        };
+        return changedBillForCopy;
+      }
+      return b;
     });
+    const updatedBillsForCopy = deduplicateBills(updatedRawForCopy);
+    markBillsDirty([billId]);
+    storedBillsRef.current = updatedBillsForCopy;
+    lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updatedBillsForCopy);
+    localSliceModifiedAtRef.current.storedBills = Date.now();
+    setStoredBills(updatedBillsForCopy);
+    idbSaveFailoverData('polycables_stored_bills', updatedBillsForCopy).catch(() => {});
+    safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updatedBillsForCopy)), updatedBillsForCopy);
+    scheduleCloudSync(
+      {
+        storedBills: updatedBillsForCopy,
+        ...(changedBillForCopy ? { _billUpserts: [changedBillForCopy], _skipFirestoreSlice: 'storedBills' } : {})
+      },
+      true
+    );
 
     if (editingBillId === billId) {
       setHeader((prev) => ({
@@ -7793,41 +8570,38 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
-    setStoredBills((prev) => {
-      let changedBill: StoredBill | null = null;
-      const updatedRaw = prev.map((b) => {
-        if (b.id === billId) {
-          changedBill = {
-            ...b,
+    let changedBillForSp: StoredBill | null = null;
+    const updatedRawForSp = storedBillsRef.current.map((b) => {
+      if (b.id === billId) {
+        changedBillForSp = {
+          ...b,
+          updatedAt: nowIso,
+          header: {
+            ...b.header,
             updatedAt: nowIso,
-            header: {
-              ...b.header,
-              updatedAt: nowIso,
-              salesmanCode: salesmanCode || '',
-              salespersonName: salesmanName || ''
-            }
-          };
-          return changedBill;
-        }
-        return b;
-      });
-      const updated = deduplicateBills(updatedRaw);
-
-      storedBillsRef.current = updated;
-      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updated);
-      localSliceModifiedAtRef.current.storedBills = Date.now();
-      idbSaveFailoverData('polycables_stored_bills', updated).catch(() => {});
-      safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updated)), updated);
-      scheduleCloudSync(
-        {
-          storedBills: updated,
-          ...(changedBill ? { _billUpserts: [changedBill], _skipFirestoreSlice: 'storedBills' } : {})
-        },
-        true
-      );
-
-      return updated;
+            salesmanCode: salesmanCode || '',
+            salespersonName: salesmanName || ''
+          }
+        };
+        return changedBillForSp;
+      }
+      return b;
     });
+    const updatedBillsForSp = deduplicateBills(updatedRawForSp);
+    markBillsDirty([billId]);
+    storedBillsRef.current = updatedBillsForSp;
+    lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updatedBillsForSp);
+    localSliceModifiedAtRef.current.storedBills = Date.now();
+    setStoredBills(updatedBillsForSp);
+    idbSaveFailoverData('polycables_stored_bills', updatedBillsForSp).catch(() => {});
+    safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updatedBillsForSp)), updatedBillsForSp);
+    scheduleCloudSync(
+      {
+        storedBills: updatedBillsForSp,
+        ...(changedBillForSp ? { _billUpserts: [changedBillForSp], _skipFirestoreSlice: 'storedBills' } : {})
+      },
+      true
+    );
 
     if (editingBillId === billId) {
       setHeader((prev) => ({
@@ -7844,35 +8618,32 @@ export default function App() {
     if (updateIds.length === 0) return;
 
     const nowIso = new Date().toISOString();
-    setStoredBills((prev) => {
-      const changedBills: StoredBill[] = [];
-      const updatedRaw = prev.map((b) => {
-        if (!billLineUpdates[b.id]) return b;
-        const updatedBill: StoredBill = {
-          ...b,
-          updatedAt: nowIso,
-          lines: billLineUpdates[b.id]
-        };
-        changedBills.push(updatedBill);
-        return updatedBill;
-      });
-      const updated = deduplicateBills(updatedRaw);
-
-      storedBillsRef.current = updated;
-      lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updated);
-      localSliceModifiedAtRef.current.storedBills = Date.now();
-      idbSaveFailoverData('polycables_stored_bills', updated).catch(() => {});
-      safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updated)), updated);
-      scheduleCloudSync(
-        {
-          storedBills: updated,
-          ...(changedBills.length > 0 ? { _billUpserts: changedBills, _skipFirestoreSlice: 'storedBills' } : {})
-        },
-        true
-      );
-
-      return updated;
+    const changedBills: StoredBill[] = [];
+    const updatedRawLines = storedBillsRef.current.map((b) => {
+      if (!billLineUpdates[b.id]) return b;
+      const updatedBill: StoredBill = {
+        ...b,
+        updatedAt: nowIso,
+        lines: billLineUpdates[b.id]
+      };
+      changedBills.push(updatedBill);
+      return updatedBill;
     });
+    const updatedBillsForLines = deduplicateBills(updatedRawLines);
+    markBillsDirty(updateIds);
+    storedBillsRef.current = updatedBillsForLines;
+    lastSyncedSliceJsonRef.current.storedBills = JSON.stringify(updatedBillsForLines);
+    localSliceModifiedAtRef.current.storedBills = Date.now();
+    setStoredBills(updatedBillsForLines);
+    idbSaveFailoverData('polycables_stored_bills', updatedBillsForLines).catch(() => {});
+    safeSetStorageItem('polycables_stored_bills', JSON.stringify(buildLightStoredBillsForStorage(updatedBillsForLines)), updatedBillsForLines);
+    scheduleCloudSync(
+      {
+        storedBills: updatedBillsForLines,
+        ...(changedBills.length > 0 ? { _billUpserts: changedBills, _skipFirestoreSlice: 'storedBills' } : {})
+      },
+      true
+    );
 
     if (editingBillId && billLineUpdates[editingBillId]) {
       setLines(billLineUpdates[editingBillId]);
@@ -7885,7 +8656,8 @@ export default function App() {
       return;
     }
 
-    // 1. Record in global deleted tracker
+    // 1. Record in global deleted tracker & clear local dirty bill flag
+    clearDirtyBillIds([id]);
     recordDeletedEntityId(id);
     const prevBills = [...storedBills];
     const targetBill = prevBills.find((b) => b.id === id);
@@ -7936,7 +8708,10 @@ export default function App() {
       true
     );
 
-    // 7. Immediate backend sync API delete request
+    // 7. Immediate backend sync API delete request (Local Server Primary + Origin Hub)
+    if (getConfiguredLocalServerUrl()) {
+      localServerPushDelete(clientSyncIdRef.current, [id], { type: 'bill' }).catch(() => {});
+    }
     fetch('/api/sync/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -8007,6 +8782,7 @@ export default function App() {
           isInCharge: Boolean(updatedSp.isInCharge),
           branchId: updatedSp.branchId,
           branchName: updatedSp.branchName,
+          allowedMenus: updatedSp.allowedMenus,
           isSuperAdmin: isStrictSuper
         };
         try {
@@ -8662,6 +9438,9 @@ export default function App() {
                 setParties={setParties}
                 onAddParty={(newParty) => {
                   setParties((prev) => {
+                    if (findCompositeDuplicateParty(newParty, prev, salespersons)) {
+                      return prev;
+                    }
                     const next = [...prev, newParty];
                     localStorage.setItem('polycables_parties', JSON.stringify(next));
                     scheduleCloudSync({ parties: next }, true);
@@ -8931,8 +9710,11 @@ export default function App() {
                   : (branchListWithHo.find((b) => b.id === targetBranchId || cleanBranchName(b.name).toLowerCase() === cleanBranchName(bHeader.branchName).toLowerCase()) ||
                     branchListWithHo[0]);
                 const nextNo = computeNextBillNumber(storedBills, Boolean(bHeader.isOfficeBill), targetBranchObj);
+                const sanitizedInvoicer = sanitizeBillPartyAndAddress(bHeader.partyName, bHeader.address);
                 setHeader({
                   ...bHeader,
+                  partyName: sanitizedInvoicer.partyName,
+                  address: sanitizedInvoicer.address,
                   branchId: isAll ? 'ALL' : (bHeader.branchId || targetBranchObj?.id),
                   branchName: isAll
                     ? (isStrictSuperAdmin(currentUser) || isAccountsAdmin(currentUser) ? 'All Sales Centers' : `All Assigned Centers (${branchListWithHo.length})`)
@@ -9006,7 +9788,12 @@ export default function App() {
               onSyncCloud={scheduleCloudSync}
               onOpenBillInEditor={(bHeader, bLines) => {
                 setIsConvertedFromReq(true);
-                setHeader(bHeader);
+                const sanitizedConverted = sanitizeBillPartyAndAddress(bHeader.partyName, bHeader.address);
+                setHeader({
+                  ...bHeader,
+                  partyName: sanitizedConverted.partyName,
+                  address: sanitizedConverted.address
+                });
                 setLines(bLines);
                 setEditingBillId(null);
                 setActiveTab('builder');
@@ -9103,7 +9890,12 @@ export default function App() {
                   onSyncCloud={scheduleCloudSync}
                   onOpenBillInEditor={(bHeader, bLines) => {
                     setIsConvertedFromReq(true);
-                    setHeader(bHeader);
+                    const sanitizedConverted = sanitizeBillPartyAndAddress(bHeader.partyName, bHeader.address);
+                    setHeader({
+                      ...bHeader,
+                      partyName: sanitizedConverted.partyName,
+                      address: sanitizedConverted.address
+                    });
                     setLines(bLines);
                     setActiveTab('builder');
                   }}
@@ -9313,6 +10105,7 @@ export default function App() {
                 conveyances={conveyances}
                 setConveyances={setConveyances}
                 onRestoreAllData={handleRestoreAllData}
+                onPurgeDateRangeRecords={handlePurgeDateRangeData}
                 scheduleCloudSync={scheduleCloudSync}
                 initialTab={settingsSubTab as any}
                 currentUser={currentUser}

@@ -65,7 +65,8 @@ import {
 } from 'lucide-react';
 import { formatDateDDMMYY, getTodayISO, getTodayDDMMYY, parseDateToISO } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import {
   generateRequisitionExcelBase64,
   downloadRequisitionExcel,
@@ -461,7 +462,7 @@ const MARKETING_PERSONS = [
  */
 export const matchesCableItem = (item: Item, query: string): boolean => {
   if (!query || !query.trim()) return true;
-  return matchesFlexibleSearch(item.name || '', query, `${item.sizeSpec || ''} ${item.category || ''}`);
+  return matchesItemSearch(item, query);
 };
 
 /**
@@ -2869,10 +2870,9 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Party Selection Handler
   const handleSelectParty = (p: Party) => {
-    const isDuplicateName = (partyNameCounts.get((p.name || '').trim().toLowerCase()) || 0) > 1;
-    const finalPartyName = isDuplicateName && p.address?.trim() ? `${p.name}, ${p.address.trim()}` : p.name;
-    setPartyName(finalPartyName);
-    setPartyAddress(p.address || '');
+    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || '');
+    setPartyName(sanitized.partyName);
+    setPartyAddress(sanitized.address);
 
     let inChargeOrSp = (p as any).inChargeName || p.salespersonName;
     if (!inChargeOrSp && p.salesmanCode) {
@@ -4203,9 +4203,13 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       const spCode = spMatch?.code || '134';
       const spName = spMatch?.name || customReq.marketingPersonName || 'Subrata Sutradhar';
 
+      const sanitizedPartyAndAddr = sanitizeBillPartyAndAddress(
+        customReq.partyName || customReq.branchName || 'Customer',
+        customReq.partyAddress || 'Madhupur'
+      );
       const bHeader: BillHeader = {
-        partyName: customReq.partyName || customReq.branchName || 'Customer',
-        address: customReq.partyAddress || 'Madhupur',
+        partyName: sanitizedPartyAndAddr.partyName || 'Customer',
+        address: sanitizedPartyAndAddr.address || 'Madhupur',
         orderNumber: cleanBillNo,
         billNo: cleanBillNo,
         challanNo: (customReq.deliveryHistory && (customReq.deliveryHistory[0] as any)?.challanNo) || '',
@@ -4762,7 +4766,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <PolyCablesLogo size="xl" showSubtitle={true} subtitleText="IND. LTD." />
               </div>
               <div className="flex justify-center">
-                <span className="bg-slate-950 text-white text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm">
+                <span className="bg-white text-slate-950 border-2 border-slate-950 text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm requisition-slip-badge">
                   REQUISITION ENTRY SLIP
                 </span>
               </div>
@@ -7876,8 +7880,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       {/* MODAL FOR VIEWING PAST REQUISITION SLIP                                   */}
       {/* ========================================================================= */}
       {selectedRequisitionForView && (
-        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
+        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3">
               <h3 className="text-base font-bold text-white">Requisition {selectedRequisitionForView.reqNo}</h3>
               <button
@@ -7895,7 +7899,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <div className="flex justify-center mb-1">
                   <PolyCablesLogo size="lg" showSubtitle={true} subtitleText="IND. LTD." />
                 </div>
-                <div className="text-[10px] font-black uppercase tracking-wider bg-slate-950 text-white px-3 py-0.5 rounded-full inline-block mt-1">
+                <div className="text-[10px] font-black uppercase tracking-wider bg-white text-slate-950 border-2 border-slate-950 px-3 py-0.5 rounded-full inline-block mt-1 requisition-slip-badge">
                   REQUISITION SLIP {reqPrintCopyType ? `• ${reqPrintCopyType}` : ''}
                 </div>
               </div>
@@ -8714,8 +8718,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
       {/* Delivery Challan View, Download & Reprint Modal (Factory -> Delivered) */}
       {previewDeliveryChallan && (
-        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
+        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3 no-print">
               <div className="flex items-center gap-2">
                 <Truck className="w-5 h-5 text-cyan-400" />
@@ -8768,7 +8772,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 {company?.address && (
                   <p className="text-[11px] text-slate-600">{company.address}</p>
                 )}
-                <div className="inline-block mt-1.5 px-4 py-0.5 rounded bg-slate-950 text-white font-black text-xs uppercase tracking-widest">
+                <div className="inline-block mt-1.5 px-4 py-0.5 rounded bg-white text-slate-950 border-2 border-slate-950 font-black text-xs uppercase tracking-widest delivery-challan-badge">
                   DELIVERY CHALLAN
                 </div>
               </div>
@@ -8990,75 +8994,34 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
         </div>
       )}
 
-      {/* Print Specific CSS */}
+      {/* Print Specific CSS - Scoped cleanly so Entry Slip & Challan print full-width without breaking other views */}
       <style>{`
-        @page {
-          size: A4 landscape;
-          margin: 5mm;
-        }
         @media print {
-          html, body {
-            width: 100% !important;
-            height: auto !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-          }
-          body * {
-            visibility: hidden !important;
-          }
-          .no-print, .no-print *, nav, aside, header:not(.printable-header) {
+          body:has(.requisition-page-wrapper) .requisition-page-wrapper > *:not(:has(#requisition-print-slip)):not(:has(#requisition-modal-print-slip)):not(:has(#factory-delivery-challan-print)) {
             display: none !important;
-            visibility: hidden !important;
-          }
-          .fixed.inset-0, [class*="backdrop-blur"] {
-            position: static !important;
-            inset: auto !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            background: transparent !important;
-            backdrop-filter: none !important;
           }
           #requisition-print-slip,
-          #requisition-print-slip *,
           #requisition-modal-print-slip,
-          #requisition-modal-print-slip *,
-          #factory-delivery-challan-print,
-          #factory-delivery-challan-print * {
-            visibility: visible !important;
-          }
-          #requisition-print-slip,
-          #requisition-modal-print-slip {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
-            width: 142mm !important;
-            max-width: 50% !important;
-            max-height: none !important;
-            padding: 6mm !important;
-            margin: 0 !important;
-            box-shadow: none !important;
-            border: 1px solid #000000 !important;
-            background: white !important;
-            color: black !important;
-            font-size: 11px !important;
-            transform: none !important;
-          }
           #factory-delivery-challan-print {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: relative !important;
+            display: block !important;
+            visibility: visible !important;
             width: 100% !important;
             max-width: 100% !important;
             max-height: none !important;
-            padding: 8mm !important;
+            padding: 6mm !important;
             margin: 0 auto !important;
             box-shadow: none !important;
-            border: none !important;
-            background: white !important;
-            color: black !important;
+            border: 1px solid #000000 !important;
+            background: #ffffff !important;
+            color: #000000 !important;
             font-size: 11px !important;
             transform: none !important;
+          }
+          #requisition-print-slip *,
+          #requisition-modal-print-slip *,
+          #factory-delivery-challan-print * {
+            visibility: visible !important;
           }
         }
       `}</style>

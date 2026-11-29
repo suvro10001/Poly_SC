@@ -3,7 +3,7 @@ import { Item, CompanyDetails, BranchLocation, FactoryImportChallan } from '../t
 import { defaultBranches } from '../data/defaultData';
 import { X, Printer, Search, Building2, Filter, Eye, EyeOff } from 'lucide-react';
 import { formatDateDDMMYY } from '../utils/dateUtils';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder, getCategorySerialRank } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { getActivePriceCircularInfo } from '../utils/priceCircularHelper';
 import { getItemOpeningStock, getItemFactoryImportQty } from '../utils/stockHelper';
@@ -117,8 +117,7 @@ export const ItemPricePrintPreviewModal: React.FC<ItemPricePrintPreviewModalProp
         return false;
       }
       if (searchQuery.trim()) {
-        const targetStr = `${item.name} ${item.code || ''} ${item.sizeSpec || ''} ${item.category || ''} ${item.unit || ''} ${item.remarks || ''}`;
-        return matchesFlexibleSearch(targetStr, searchQuery);
+        return matchesItemSearch(item, searchQuery);
       }
       return true;
     });

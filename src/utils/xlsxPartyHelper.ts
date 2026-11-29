@@ -155,19 +155,22 @@ export async function parseXLSXToParties(
 ): Promise<ParseXLSXPartiesResult> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    const isCsv = file.name.toLowerCase().endsWith('.csv');
 
     reader.onload = (e) => {
       try {
-        const buffer = e.target?.result;
-        if (!buffer) {
+        const content = e.target?.result;
+        if (!content) {
           reject(new Error('Failed to read file content'));
           return;
         }
 
-        const wb = XLSX.read(buffer, { type: 'array' });
+        const wb = isCsv
+          ? XLSX.read(content as string, { type: 'string' })
+          : XLSX.read(content, { type: 'array' });
         const sheetName = wb.SheetNames[0];
         if (!sheetName) {
-          reject(new Error('No sheets found in Excel file'));
+          reject(new Error('No sheets found in uploaded file'));
           return;
         }
 
@@ -250,10 +253,18 @@ export async function parseXLSXToParties(
 
           if (rawSalesperson) {
             const rawSpLower = rawSalesperson.toLowerCase().trim();
-            // Check exact code match or exact name match
-            const exactMatch = salespersons.find(
-              (s) => s.code.toLowerCase().trim() === rawSpLower || s.name.toLowerCase().trim() === rawSpLower
-            );
+            const extractedCodeMatch = rawSalesperson.match(/^\s*(?:\[([^\]]+)\]|([A-Za-z0-9_-]+)\s*[-–—:])\s*(.*)$/);
+            const parsedCode = extractedCodeMatch ? (extractedCodeMatch[1] || extractedCodeMatch[2] || '').trim().toLowerCase() : '';
+            const parsedName = extractedCodeMatch ? (extractedCodeMatch[3] || '').trim().toLowerCase() : '';
+            // Check exact code match or exact name match (including "[code] Name" or "code - Name")
+            const exactMatch = salespersons.find((s) => {
+              const sCode = (s.code || '').toLowerCase().trim();
+              const sName = (s.name || '').toLowerCase().trim();
+              return (
+                (sCode && (sCode === rawSpLower || (parsedCode && sCode === parsedCode))) ||
+                (sName && (sName === rawSpLower || (parsedName && sName === parsedName)))
+              );
+            });
 
             if (exactMatch) {
               salesmanCode = exactMatch.code;
@@ -322,8 +333,12 @@ export async function parseXLSXToParties(
       }
     };
 
-    reader.onerror = () => reject(new Error('Failed to read Excel file'));
-    reader.readAsArrayBuffer(file);
+    reader.onerror = () => reject(new Error('Failed to read uploaded file'));
+    if (isCsv) {
+      reader.readAsText(file, 'UTF-8');
+    } else {
+      reader.readAsArrayBuffer(file);
+    }
   });
 }
 

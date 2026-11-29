@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useChallan } from '../context/ChallanContext';
 import { Challan } from '../types';
+import { matchesItemSearch } from '../utils/searchHelper';
 import {
   Search,
   RotateCcw,
@@ -64,7 +65,7 @@ export const ChallanDirectory: React.FC<ChallanDirectoryProps> = ({
         c.clientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
         c.deliveryAddress.toLowerCase().includes(searchQuery.toLowerCase()) ||
         c.vehicleNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.items.some(it => it.name.toLowerCase().includes(searchQuery.toLowerCase()) || it.specifications.toLowerCase().includes(searchQuery.toLowerCase()));
+        c.items.some(it => matchesItemSearch(it, searchQuery));
 
       let matchesStatus = true;
       if (statusFilter === 'PENDING') matchesStatus = c.status === 'Pending';

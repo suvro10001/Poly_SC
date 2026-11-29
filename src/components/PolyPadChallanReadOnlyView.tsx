@@ -77,8 +77,15 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
           .bill-paper-dimensions {
             width: 7.2in !important;
             max-width: 7.2in !important;
-            min-height: 10in !important;
-            padding: 0 0.28in 0.28in 0.28in !important;
+            min-height: 0 !important;
+            height: auto !important;
+            max-height: 9.85in !important;
+            overflow: hidden !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+            page-break-after: avoid !important;
+            break-after: avoid !important;
+            padding: 0 0.24in 0.14in 0.24in !important;
             box-shadow: none !important;
             border: none !important;
             transform: none !important;
@@ -91,7 +98,7 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
       {/* READ-ONLY PAD CANVAS (MATCHING BILL PAGE PAD EXACTLY) */}
       <div className="print-preview-canvas-container p-2.5 sm:p-8 bg-slate-950 flex justify-start sm:justify-center items-start overflow-auto">
         <div
-          className="bill-paper-dimensions bg-white text-black shadow-2xl border border-slate-300 relative select-none origin-top transition-transform duration-100 flex flex-col justify-between overflow-visible flex-shrink-0 font-sans"
+          className="bill-paper-dimensions challan-print-sheet bg-white text-black shadow-2xl border border-slate-300 relative select-none origin-top transition-transform duration-100 flex flex-col justify-between overflow-visible flex-shrink-0 font-sans"
           style={{
             width: '7.2in',
             maxWidth: '7.2in',
@@ -101,12 +108,13 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
           }}
         >
           <div className="relative z-10 space-y-1">
-            {/* Header: Top 1.5" strictly reserved for Company Name & Logo */}
+            {/* Header: Top 1.5" strictly reserved for Company Name & Logo in plain/print */}
             <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
               <div
-                style={{ height: '1.5in', minHeight: '1.5in' }}
                 className={`flex items-center justify-center space-x-2 ${
-                  padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
+                  padHeaderMode !== 'plain'
+                    ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
+                    : 'h-[1.5in] min-h-[1.5in]'
                 }`}
               >
                 <div className="relative w-8 h-8 sm:w-10 sm:h-10 flex-shrink-0">
@@ -148,7 +156,7 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
 
               {/* Delivery Challan Badge */}
               <div className="pt-1 pb-0.5">
-                <span className="inline-block bg-slate-900 text-white border border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
+                <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -322,7 +330,7 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
 
             {/* Clearance space before Signatures: min 5 lines normally, 3 lines when many items */}
             <div
-              className={`${displayLines.length >= 10 ? 'min-h-[42px] h-[42px]' : 'min-h-[75px] h-[75px]'} flex-none w-full`}
+              className={`bill-clearance-spacer ${displayLines.length >= 10 ? 'min-h-[42px] h-[42px]' : 'min-h-[75px] h-[75px]'} flex-none w-full`}
               aria-hidden="true"
             />
 

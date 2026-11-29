@@ -34,10 +34,11 @@ import {
   withHeadOfficeForAdmin,
   DEFAULT_HEAD_OFFICE_BRANCH
 } from '../utils/salesCenterHelper';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { parseDocumentWithAI } from '../utils/aiDocumentImport';
 import { matchImportedItemWithStored } from '../utils/itemMatcher';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
 import { QuickAddItemModal } from './QuickAddItemModal';
 import { AddPartyModal } from './AddPartyModal';
@@ -687,13 +688,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     const q = itemSearchText.trim();
     const matched = !q
       ? sortedCatalogItems
-      : sortedCatalogItems.filter((it) =>
-          matchesFlexibleSearch(
-            `${it.name} ${it.sizeSpec || ''} ${it.category || ''} ${it.brand || ''}`,
-            q,
-            `${it.code || ''} ${it.unit || ''}`
-          )
-        );
+      : sortedCatalogItems.filter((it) => matchesItemSearch(it, q));
     return groupItemsByCategoryOrder(matched, categoryOrder);
   }, [sortedCatalogItems, itemSearchText, categoryOrder]);
 
@@ -775,10 +770,11 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
   // Handle party selection
   const handleSelectParty = (p: Party) => {
+    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || header.address || '');
     setHeader((prev) => ({
       ...prev,
-      partyName: p.name,
-      address: p.address || prev.address || '',
+      partyName: sanitized.partyName,
+      address: sanitized.address,
       phone: p.phone || prev.phone || '',
       salesmanCode: p.salesmanCode || prev.salesmanCode || '',
       salespersonName: p.salespersonName || prev.salespersonName || ''
@@ -1258,10 +1254,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
       );
 
       setLines(importedLines);
+      const sanitizedImportedParty = sanitizeBillPartyAndAddress(
+        matchedParty?.name || rawParty || header.partyName,
+        String(parsed.address || '').trim() || matchedParty?.address || header.address
+      );
       const updatedHeader: BillHeader = {
         ...header,
-        partyName: matchedParty?.name || rawParty || header.partyName,
-        address: String(parsed.address || '').trim() || matchedParty?.address || header.address,
+        partyName: sanitizedImportedParty.partyName,
+        address: sanitizedImportedParty.address,
         phone: String(parsed.phone || '').trim() || matchedParty?.phone || header.phone,
         billNo: String(parsed.billNo || '').trim() || header.billNo,
         date: parsedDateFormatted || header.date,
@@ -1418,12 +1418,12 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
       </div>
 
       {/* 7.2" x 10" WHITE SHEET PAD */}
-      <div className="bill-paper-dimensions max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-[10in] print:pt-0 print:px-[0.28in] print:pb-[0.28in]">
+      <div className="bill-paper-dimensions bill-print-sheet max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-0 print:max-h-[9.85in] print:overflow-hidden print:pt-0 print:px-[0.24in] print:pb-[0.14in]">
         {/* HEADER SECTION: Top 1.5" strictly reserved for Company Logo */}
         <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
           <div
             style={{ height: '1.5in', minHeight: '1.5in' }}
-            className={`flex items-center justify-center ${
+            className={`bill-logo-spacer flex items-center justify-center ${
               padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
             }`}
           >
@@ -1462,7 +1462,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
           {padHeaderMode === 'plain' && (
             <div className="pt-1 pb-2 text-center border-b-2 border-black mb-2">
-              <span className="inline-block px-3 py-0.5 bg-black text-white text-xs font-black uppercase tracking-wider rounded">
+              <span className="inline-block px-3 py-0.5 bg-white text-black border-2 border-black text-xs font-black uppercase tracking-wider rounded bill-title-badge">
                 {header.isOfficeBill ? 'Office Bill' : 'Invoice / Bill'}
               </span>
             </div>
@@ -1492,6 +1492,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                       if (!editingBillId && !(header.partyName || '').trim()) {
                         setPartySearchOpen(true);
                       }
+                    }}
+                    onBlur={() => {
+                      setHeader((prev) => {
+                        const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
+                        if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
+                          return prev;
+                        }
+                        return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
+                      });
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowDown') {
@@ -1607,6 +1616,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                   type="text"
                   value={header.address || ''}
                   onChange={(e) => setHeader((prev) => ({ ...prev, address: e.target.value }))}
+                  onBlur={() => {
+                    setHeader((prev) => {
+                      const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
+                      if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
+                        return prev;
+                      }
+                      return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
+                    });
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -2458,7 +2476,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
         {/* DYNAMIC SIGNATURE SPACER: Min 5 lines normally, 3 lines when many items */}
         <div
-          className={`w-full flex-none ${
+          className={`bill-clearance-spacer w-full flex-none ${
             lines.filter((l) => (l.itemDescription || '').trim() || (l.coilQty || 0) > 0).length >= 10
               ? 'min-h-[42px] h-[42px]'
               : 'min-h-[75px] h-[75px]'
@@ -3141,6 +3159,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         <AddPartyModal
           isOpen={addPartyModalOpen}
           onClose={() => setAddPartyModalOpen(false)}
+          parties={parties}
+          onDuplicateSkipped={(info) =>
+            showToast(
+              `Skipped duplicate party "${info.party.name}" (${info.marketingPersonLabel}) — already exists.`,
+              'error'
+            )
+          }
           onSave={(newParty) => {
             onAddParty?.(newParty);
             handleSelectParty(newParty);

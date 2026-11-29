@@ -27,7 +27,8 @@ import {
   FileEdit, Building, Building2, Boxes
 } from 'lucide-react';
 import { formatDateDDMMYY, parseDateToISO, getTodayISO, getTodayDDMMYY } from '../utils/dateUtils';
-import { matchesFlexibleSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
+import { matchesItemSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import { formatDisplayUnit } from '../utils/stockHelper';
 import { readFileAsDataUrl, compressImageIfNeeded, downloadDataUrl } from '../utils/fileUploadHelper';
 import { EmailSenderModal } from './EmailSenderModal';
@@ -268,6 +269,10 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
           return s + (u.includes('meter') || u === 'mtr' || u === 'm' ? q / 100 : q);
         }, 0);
 
+        const sanitizedImpParty = sanitizeBillPartyAndAddress(
+          matchedParty?.name || rawParty || 'Customer',
+          String(aiData.address || '').trim() || matchedParty?.address || ''
+        );
         parsedBill = {
           id: `bill-imp-${Date.now()}`,
           savedAt: new Date().toISOString(),
@@ -279,8 +284,8 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
             date: formattedImpDate,
             orderDate: formattedImpDate,
             challanDate: formattedImpChallanDate,
-            partyName: matchedParty?.name || rawParty || 'Customer',
-            address: String(aiData.address || '').trim() || matchedParty?.address || '',
+            partyName: sanitizedImpParty.partyName || 'Customer',
+            address: sanitizedImpParty.address,
             phone: String(aiData.phone || '').trim() || matchedParty?.phone || '',
             salesmanCode: matchedSp?.code || resolvedSpCode,
             salespersonName: matchedSp?.name || matchedParty?.salespersonName || '',
@@ -534,12 +539,114 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
     rawName: string;
     lineCount: number;
     sampleRate: number;
+    lineRates: number[];
+    billDiscountPcts: number[];
     billRefs: Array<{ billId: string; billNo: string; date: string; partyName: string }>;
   }
+
+  const findBestPriceMatchForUnmatchedGroup = (
+    grp: UnmatchedBillItemGroup,
+    catalogItems: Item[]
+  ): Item | null => {
+    const validRates = (grp.lineRates && grp.lineRates.length > 0 ? grp.lineRates : [grp.sampleRate]).filter(
+      (r) => Number.isFinite(r) && r > 0
+    );
+    if (validRates.length === 0 || catalogItems.length === 0) return null;
+
+    const rawNoSpace = grp.rawName.toLowerCase().replace(/\s+/g, '');
+    const rawTokens = grp.rawName
+      .toLowerCase()
+      .replace(/×/g, 'x')
+      .split(/[^a-z0-9.]+/)
+      .filter((t) => t.length >= 2);
+
+    const scoreNameSimilarity = (it: Item): number => {
+      const targetStr = `${it.name || ''} ${it.sizeSpec || ''} ${it.category || ''}`.toLowerCase();
+      const targetNoSpace = targetStr.replace(/\s+/g, '');
+      let score = 0;
+      if (rawNoSpace && targetNoSpace.includes(rawNoSpace)) score += 50;
+      rawTokens.forEach((tok) => {
+        if (targetNoSpace.includes(tok)) score += tok.includes('.') ? 12 : 6;
+      });
+      return score;
+    };
+
+    const pickBestCandidate = (candidates: Item[], targetPrice: number): Item => {
+      return [...candidates].sort((a, b) => {
+        const simDiff = scoreNameSimilarity(b) - scoreNameSimilarity(a);
+        if (simDiff !== 0) return simDiff;
+        const diffA = Math.abs((Number(a.rate) || 0) - targetPrice);
+        const diffB = Math.abs((Number(b.rate) || 0) - targetPrice);
+        return diffA - diffB;
+      })[0];
+    };
+
+    // Pass 1: Direct unit rate match against Master Item Directory
+    for (const rate of validRates) {
+      const exactMatches = catalogItems.filter((it) => {
+        const itemRate = Number(it.rate) || 0;
+        return itemRate > 0 && Math.abs(itemRate - rate) <= 1.0;
+      });
+      if (exactMatches.length === 1) return exactMatches[0];
+      if (exactMatches.length > 1) return pickBestCandidate(exactMatches, rate);
+    }
+
+    // Pass 2: Unit conversion rate match (Meter <-> Coil 100x conversion)
+    for (const rate of validRates) {
+      const scaledCandidates = [rate * 100, rate / 100];
+      for (const targetRate of scaledCandidates) {
+        if (!Number.isFinite(targetRate) || targetRate <= 0) continue;
+        const tol = targetRate >= 100 ? 2.0 : 0.5;
+        const unitMatches = catalogItems.filter((it) => {
+          const itemRate = Number(it.rate) || 0;
+          return itemRate > 0 && Math.abs(itemRate - targetRate) <= tol;
+        });
+        if (unitMatches.length === 1) return unitMatches[0];
+        if (unitMatches.length > 1) return pickBestCandidate(unitMatches, targetRate);
+      }
+    }
+
+    // Pass 3: Handle bill-level discount / net-rate variations
+    const discountPcts = (grp.billDiscountPcts || []).filter((d) => d > 0 && d < 95);
+    for (const rate of validRates) {
+      for (const pct of discountPcts) {
+        const expectedGross = rate / (1 - pct / 100);
+        const discountMatches = catalogItems.filter((it) => {
+          const itemRate = Number(it.rate) || 0;
+          if (itemRate <= 0) return false;
+          const netOfItem = itemRate * (1 - pct / 100);
+          return Math.abs(netOfItem - rate) <= 1.0 || Math.abs(itemRate - expectedGross) <= 1.5;
+        });
+        if (discountMatches.length === 1) return discountMatches[0];
+        if (discountMatches.length > 1) return pickBestCandidate(discountMatches, expectedGross);
+      }
+    }
+
+    // Pass 4: Common trade discount rate fallback (requires token/spec similarity)
+    const commonDiscounts = [5, 8, 10, 12, 15, 18, 20, 22, 25, 28, 30, 32, 35];
+    for (const rate of validRates) {
+      for (const pct of commonDiscounts) {
+        const expectedGross = rate / (1 - pct / 100);
+        const matchesWithName = catalogItems.filter((it) => {
+          const itemRate = Number(it.rate) || 0;
+          if (itemRate <= 0) return false;
+          const netOfItem = itemRate * (1 - pct / 100);
+          if (Math.abs(netOfItem - rate) > 1.0 && Math.abs(itemRate - expectedGross) > 1.5) return false;
+          return scoreNameSimilarity(it) >= 6;
+        });
+        if (matchesWithName.length > 0) {
+          return pickBestCandidate(matchesWithName, expectedGross);
+        }
+      }
+    }
+
+    return null;
+  };
 
   const [isBillItemMismatchModalOpen, setIsBillItemMismatchModalOpen] = useState(false);
   const [unmatchedBillItemGroups, setUnmatchedBillItemGroups] = useState<UnmatchedBillItemGroup[]>([]);
   const [billItemMappings, setBillItemMappings] = useState<Record<string, string>>({});
+  const [autoMatchedBillItemKeys, setAutoMatchedBillItemKeys] = useState<Set<string>>(new Set());
   const hasPromptedBillItemMismatchRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -552,11 +659,24 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
 
     storedBills.forEach((bill) => {
       const billLines = Array.isArray(bill.lines) ? bill.lines : [];
+      const headerDiscountPct = Number(bill.header?.discountPercent) || 0;
+      const computedDiscountPct =
+        headerDiscountPct > 0
+          ? headerDiscountPct
+          : Number(bill.subtotal) > 0 && Number(bill.discountAmount) > 0
+            ? (Number(bill.discountAmount) / Number(bill.subtotal)) * 100
+            : 0;
+
       billLines.forEach((ln) => {
         const rawName = String(ln?.itemDescription || ln?.itemName || '').trim();
         if (!rawName) return;
         const normKey = normalizeBillItemName(rawName);
         if (!normKey || activeNameSet.has(normKey)) return;
+
+        const qty = Number(ln.coilQty) || 0;
+        const amt = Number(ln.amount) || 0;
+        const rawLnRate = Number(ln.rate) || 0;
+        const lnRate = rawLnRate > 0 ? rawLnRate : (qty > 0 && amt > 0 ? amt / qty : 0);
 
         let grp = groupMap.get(normKey);
         if (!grp) {
@@ -564,12 +684,21 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
             normKey,
             rawName,
             lineCount: 0,
-            sampleRate: Number(ln.rate) || 0,
+            sampleRate: lnRate,
+            lineRates: [],
+            billDiscountPcts: [],
             billRefs: []
           };
           groupMap.set(normKey, grp);
         }
         grp.lineCount += 1;
+        if (lnRate > 0) {
+          if (grp.sampleRate <= 0) grp.sampleRate = lnRate;
+          if (!grp.lineRates.includes(lnRate)) grp.lineRates.push(lnRate);
+        }
+        if (computedDiscountPct > 0 && !grp.billDiscountPcts.some((d) => Math.abs(d - computedDiscountPct) < 0.05)) {
+          grp.billDiscountPcts.push(computedDiscountPct);
+        }
         if (!grp.billRefs.some((r) => r.billId === bill.id)) {
           grp.billRefs.push({
             billId: bill.id,
@@ -584,9 +713,69 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
     hasPromptedBillItemMismatchRef.current = true;
     const groups = Array.from(groupMap.values()).sort((a, b) => b.lineCount - a.lineCount);
     if (groups.length > 0) {
-      setUnmatchedBillItemGroups(groups);
-      setBillItemMappings({});
-      setIsBillItemMismatchModalOpen(true);
+      const autoMatchedTargetByNormKey = new Map<string, Item>();
+      const remainingGroups: UnmatchedBillItemGroup[] = [];
+
+      groups.forEach((grp) => {
+        const matched = findBestPriceMatchForUnmatchedGroup(grp, activeMasterItems);
+        if (matched) {
+          autoMatchedTargetByNormKey.set(grp.normKey, matched);
+        } else {
+          remainingGroups.push(grp);
+        }
+      });
+
+      // Automatically resolve price-matched items immediately without forcing manual modal selection
+      if (autoMatchedTargetByNormKey.size > 0 && onUpdateStoredBillsLineItems) {
+        const autoUpdatesByBillId: Record<string, BillLineItem[]> = {};
+        let autoUpdatedLineCount = 0;
+
+        storedBills.forEach((bill) => {
+          const linesArr = Array.isArray(bill.lines) ? bill.lines : [];
+          let billModified = false;
+          const nextLines = linesArr.map((ln) => {
+            const rawName = String(ln?.itemDescription || ln?.itemName || '').trim();
+            const normKey = normalizeBillItemName(rawName);
+            const matchedTarget = autoMatchedTargetByNormKey.get(normKey);
+            if (!matchedTarget) return ln;
+
+            billModified = true;
+            autoUpdatedLineCount += 1;
+            return {
+              ...ln,
+              itemId: matchedTarget.id,
+              itemCode: matchedTarget.code || ln.itemCode,
+              itemDescription: matchedTarget.name,
+              itemName: matchedTarget.name,
+              sizeSpec: matchedTarget.sizeSpec || ln.sizeSpec,
+              userConfirmed: true
+            };
+          });
+          if (billModified) {
+            autoUpdatesByBillId[bill.id] = nextLines;
+          }
+        });
+
+        const affectedBillsCount = Object.keys(autoUpdatesByBillId).length;
+        if (affectedBillsCount > 0) {
+          onUpdateStoredBillsLineItems(autoUpdatesByBillId);
+          showToast(
+            `Auto-matched ${autoUpdatedLineCount} stored bill item(s) across ${affectedBillsCount} bill(s) by price.`
+          );
+        }
+      }
+
+      if (remainingGroups.length > 0) {
+        setUnmatchedBillItemGroups(remainingGroups);
+        setBillItemMappings({});
+        setAutoMatchedBillItemKeys(new Set());
+        setIsBillItemMismatchModalOpen(true);
+      } else {
+        setUnmatchedBillItemGroups([]);
+        setBillItemMappings({});
+        setAutoMatchedBillItemKeys(new Set());
+        setIsBillItemMismatchModalOpen(false);
+      }
     }
   }, [storedBills, activeMasterItems]);
 
@@ -1370,7 +1559,7 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
           const chNo = String(b?.header?.challanNo || '').toLowerCase();
           const brName = String(b?.branchName || b?.header?.branchName || (b?.header as any)?.salesCenter || '').toLowerCase();
           const matchItems = Array.isArray(b?.lines)
-            ? b.lines.some((l) => matchesFlexibleSearch(l?.itemDescription || '', q))
+            ? b.lines.some((l) => matchesItemSearch(l, q))
             : false;
 
           const matches =
@@ -1845,27 +2034,37 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
                       </td>
 
                       {/* Party Name (Single Line with Salesman Code) */}
-                      <td className="py-1.5 px-2.5 font-bold text-white max-w-[240px] whitespace-nowrap">
-                        <div className="flex items-center space-x-1.5 overflow-hidden">
-                          <User className="w-3.5 h-3.5 text-cyan-400/60 shrink-0" />
-                          <span className="truncate block" title={bill.header.partyName || 'Unnamed Party'}>
-                            {bill.header.partyName || 'Unnamed Party'}
-                          </span>
-                          {(bill.header.salesmanCode || bill.header.salespersonName) && (
-                            <span
-                              className="text-[9.5px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40 px-1.5 py-0.2 rounded shrink-0 ml-1"
-                              title={`Sales Person: ${bill.header.salespersonName || ''} (${bill.header.salesmanCode || ''})`}
-                            >
-                              {bill.header.salesmanCode || bill.header.salespersonName}
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                      {(() => {
+                        const cleanedRowParty = sanitizeBillPartyAndAddress(
+                          bill.header.partyName,
+                          bill.header.address
+                        );
+                        return (
+                          <>
+                            <td className="py-1.5 px-2.5 font-bold text-white max-w-[240px] whitespace-nowrap">
+                              <div className="flex items-center space-x-1.5 overflow-hidden">
+                                <User className="w-3.5 h-3.5 text-cyan-400/60 shrink-0" />
+                                <span className="truncate block" title={cleanedRowParty.partyName || 'Unnamed Party'}>
+                                  {cleanedRowParty.partyName || 'Unnamed Party'}
+                                </span>
+                                {(bill.header.salesmanCode || bill.header.salespersonName) && (
+                                  <span
+                                    className="text-[9.5px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40 px-1.5 py-0.2 rounded shrink-0 ml-1"
+                                    title={`Sales Person: ${bill.header.salespersonName || ''} (${bill.header.salesmanCode || ''})`}
+                                  >
+                                    {bill.header.salesmanCode || bill.header.salespersonName}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
 
-                      {/* Address */}
-                      <td className="py-1.5 px-2.5 text-slate-300 max-w-xs truncate">
-                        {bill.header.address || '-'}
-                      </td>
+                            {/* Address */}
+                            <td className="py-1.5 px-2.5 text-slate-300 max-w-xs truncate">
+                              {cleanedRowParty.address || '-'}
+                            </td>
+                          </>
+                        );
+                      })()}
 
                       {/* Bill No & Badge */}
                       <td className="py-1.5 px-2.5 text-center whitespace-nowrap">
@@ -2372,88 +2571,96 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
                     <div className="h-2 w-full flex-none" aria-hidden="true" />
 
                     {/* Metadata Layout: 2-Column Side-by-Side */}
-                    <div className="flex flex-col sm:flex-row print:flex-row items-start justify-between w-full text-black font-sans mt-0.5 mb-0.5 gap-2 text-xs">
-                      {/* Left Side: Party Name (Row 1), Address (Row 2) */}
-                      <div className="w-full sm:flex-1 min-w-0 space-y-0.5">
-                        {/* Row 1: Party Name */}
-                        <div className="flex items-center w-full min-h-[18px]">
-                          <span className="w-[74px] flex-none font-semibold text-black whitespace-nowrap text-left text-xs">Party Name</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black text-xs">:</span>
-                          <span style={{ fontSize: getDynamicPartyFontSize(selectedBill.header?.partyName, 12), lineHeight: '1.2' }} className="font-bold border-b border-dotted border-black flex-1 min-w-0 pb-0.5 whitespace-nowrap overflow-hidden text-ellipsis block text-left text-xs">
-                            {selectedBill.header?.partyName || '\u00A0'}
-                          </span>
-                        </div>
+                    {(() => {
+                      const sanitizedPreview = sanitizeBillPartyAndAddress(
+                        selectedBill.header?.partyName,
+                        selectedBill.header?.address
+                      );
+                      return (
+                        <div className="flex flex-col sm:flex-row print:flex-row items-start justify-between w-full text-black font-sans mt-0.5 mb-0.5 gap-2 text-xs">
+                          {/* Left Side: Party Name (Row 1), Address (Row 2) */}
+                          <div className="w-full sm:flex-1 min-w-0 space-y-0.5">
+                            {/* Row 1: Party Name */}
+                            <div className="flex items-center w-full min-h-[18px]">
+                              <span className="w-[74px] flex-none font-semibold text-black whitespace-nowrap text-left text-xs">Party Name</span>
+                              <span className="w-2 flex-none text-center font-semibold text-black text-xs">:</span>
+                              <span style={{ fontSize: getDynamicPartyFontSize(sanitizedPreview.partyName, 12), lineHeight: '1.2' }} className="font-bold border-b border-dotted border-black flex-1 min-w-0 pb-0.5 whitespace-nowrap overflow-hidden text-ellipsis block text-left text-xs">
+                                {sanitizedPreview.partyName || '\u00A0'}
+                              </span>
+                            </div>
 
-                        {/* Row 2: Address */}
-                        <div className="flex items-center w-full min-h-[18px]">
-                          <span className="w-[74px] flex-none font-semibold text-black whitespace-nowrap text-left text-xs">Address</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black text-xs">:</span>
-                          <span style={{ fontSize: getDynamicAddressFontSize(selectedBill.header?.address, 12), lineHeight: '1.2' }} className="font-semibold border-b border-dotted border-black flex-1 min-w-0 pb-0.5 whitespace-nowrap overflow-hidden text-ellipsis block text-left text-xs">
-                            {selectedBill.header?.address || '\u00A0'}
-                          </span>
-                        </div>
-                      </div>
+                            {/* Row 2: Address */}
+                            <div className="flex items-center w-full min-h-[18px]">
+                              <span className="w-[74px] flex-none font-semibold text-black whitespace-nowrap text-left text-xs">Address</span>
+                              <span className="w-2 flex-none text-center font-semibold text-black text-xs">:</span>
+                              <span style={{ fontSize: getDynamicAddressFontSize(sanitizedPreview.address, 12), lineHeight: '1.2' }} className="font-semibold border-b border-dotted border-black flex-1 min-w-0 pb-0.5 whitespace-nowrap overflow-hidden text-ellipsis block text-left text-xs">
+                                {sanitizedPreview.address || '\u00A0'}
+                              </span>
+                            </div>
+                          </div>
 
-                      {/* Right Side: Order No, Bill No, Challan No, Ref No, Salesman Code */}
-                      <div className="w-full sm:w-[260px] print:w-[260px] flex-none space-y-0.5">
-                        {/* Row 1: Order No & Date */}
-                        <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Order No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[80px] flex-none truncate text-center border-b border-dotted border-black pb-0">
-                            {selectedBill.header?.orderNumber || '\u00A0'}
-                          </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[70px] flex-none text-center pb-0">
-                            {formatDateDDMMYY(selectedBill.header?.orderDate || selectedBill.header?.date) || '\u00A0'}
-                          </span>
-                        </div>
+                          {/* Right Side: Order No, Bill No, Challan No, Ref No, Salesman Code */}
+                          <div className="w-full sm:w-[308px] print:w-[308px] flex-none space-y-0.5">
+                            {/* Row 1: Order No & Date */}
+                            <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
+                              <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Order No.</span>
+                              <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                              <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0">
+                                {selectedBill.header?.orderNumber || '\u00A0'}
+                              </span>
+                              <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                              <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
+                                {formatDateDDMMYY(selectedBill.header?.orderDate || selectedBill.header?.date) || '\u00A0'}
+                              </span>
+                            </div>
 
-                        {/* Row 2: Bill No & Date */}
-                        <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Bill No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[80px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
-                            {formatAdminBillNo(selectedBill.header?.billNo, selectedBill.branchName || selectedBill.header?.branchName || selectedBill.branchId || selectedBill.header?.branchId, Boolean(selectedBill.isOfficeBill || selectedBill.header?.isOfficeBill)) || '\u00A0'}
-                          </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[70px] flex-none text-center pb-0">
-                            {formatDateDDMMYY(selectedBill.header?.date) || '\u00A0'}
-                          </span>
-                        </div>
+                            {/* Row 2: Bill No & Date */}
+                            <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
+                              <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Bill No.</span>
+                              <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                              <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0 font-bold">
+                                {formatAdminBillNo(selectedBill.header?.billNo, selectedBill.branchName || selectedBill.header?.branchName || selectedBill.branchId || selectedBill.header?.branchId, Boolean(selectedBill.isOfficeBill || selectedBill.header?.isOfficeBill)) || '\u00A0'}
+                              </span>
+                              <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                              <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
+                                {formatDateDDMMYY(selectedBill.header?.date) || '\u00A0'}
+                              </span>
+                            </div>
 
-                        {/* Row 3: Challan No & Date */}
-                        <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Challan No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold w-[80px] flex-none truncate text-center border-b border-dotted border-black pb-0">
-                            {selectedBill.header?.challanNo || '\u00A0'}
-                          </span>
-                          <span className="w-[30px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[70px] flex-none text-center pb-0">
-                            {formatDateDDMMYY(selectedBill.header?.challanDate || selectedBill.header?.date) || '\u00A0'}
-                          </span>
-                        </div>
+                            {/* Row 3: Challan No & Date */}
+                            <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
+                              <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Challan No.</span>
+                              <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                              <span className="font-semibold w-[78px] flex-none truncate text-center border-b border-dotted border-black pb-0">
+                                {selectedBill.header?.challanNo || '\u00A0'}
+                              </span>
+                              <span className="w-[36px] flex-none font-semibold text-black whitespace-nowrap text-right pr-0.5">Date:</span>
+                              <span className="font-semibold border-b border-dotted border-black w-[78px] flex-none text-center pb-0">
+                                {formatDateDDMMYY(selectedBill.header?.challanDate || selectedBill.header?.date) || '\u00A0'}
+                              </span>
+                            </div>
 
-                        {/* Row 4: Ref No */}
-                        <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Ref. No.</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[178px] flex-none text-left pb-0">
-                            {selectedBill.header?.refNo || '\u00A0'}
-                          </span>
-                        </div>
+                            {/* Row 4: Ref No */}
+                            <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
+                              <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Ref. No.</span>
+                              <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                              <span className="font-semibold border-b border-dotted border-black flex-1 min-w-0 text-left pb-0 truncate">
+                                {selectedBill.header?.refNo || '\u00A0'}
+                              </span>
+                            </div>
 
-                        {/* Row 5: Salesman Code */}
-                        <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
-                          <span className="w-[70px] flex-none font-semibold text-black whitespace-nowrap text-left">Salesman Code</span>
-                          <span className="w-2 flex-none text-center font-semibold text-black">:</span>
-                          <span className="font-semibold border-b border-dotted border-black w-[178px] flex-none text-left pb-0 truncate">
-                            {selectedBill.header?.salesmanCode || getSalespersonFullName(selectedBill.header?.salesmanCode) || '\u00A0'}
-                          </span>
+                            {/* Row 5: Salesman Code */}
+                            <div className="flex items-center justify-start min-h-[18px] w-full text-xs">
+                              <span className="w-[106px] pr-1 flex-none font-semibold text-black whitespace-nowrap text-left">Salesman Code</span>
+                              <span className="w-2.5 flex-none text-center font-semibold text-black">:</span>
+                              <span className="font-semibold border-b border-dotted border-black flex-1 min-w-0 text-left pb-0 truncate">
+                                {selectedBill.header?.salesmanCode || getSalespersonFullName(selectedBill.header?.salesmanCode) || '\u00A0'}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     {/* Table Items matching standard bill format */}
                     <div className="border-2 border-black overflow-x-auto print:overflow-visible font-sans flex-1 flex flex-col justify-between mt-1 mb-1">
@@ -2999,6 +3206,14 @@ export const StoredBillsDirectory: React.FC<StoredBillsDirectoryProps> = ({
                               Hist. Rate: ৳{grp.sampleRate.toLocaleString('en-IN')}
                             </span>
                           )}
+                          {autoMatchedBillItemKeys.has(grp.normKey) &&
+                            currentChoice &&
+                            currentChoice !== '__SKIP__' && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 inline-flex items-center gap-1">
+                                <Sparkles className="w-3 h-3" />
+                                Auto-matched by Price
+                              </span>
+                            )}
                         </div>
                         <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-slate-300">Bills:</span>

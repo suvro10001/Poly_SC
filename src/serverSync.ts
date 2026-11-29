@@ -542,12 +542,29 @@ function isEntityDeletedOnServer(item: any, currentDeletedSet: Set<string>, curr
 export function mergePatchIntoServerState(patch: Record<string, any>) {
   if (!patch || typeof patch !== "object") return;
 
+  const currentServerEpoch = Number(serverAppState._restoreEpoch || 0);
+  const incomingEpoch = Number(patch._restoreEpoch || 0);
+  if (currentServerEpoch > 0 && !patch._isRestore && !patch._forceClear && incomingEpoch < currentServerEpoch) {
+    console.warn(`[ServerSync] Ignored stale patch from pre-restore epoch (${incomingEpoch} < ${currentServerEpoch}).`);
+    return;
+  }
+
   hasPendingDiskWrite = true;
-  // If this is a full backup restore or force clear, wipe stale tombstones completely
-  if (patch._forceClear || (patch._isRestore && patch._replaceAll)) {
-    allowBackupShrinkOverwrite = true;
-    serverAppState.deletedEntityIds = [];
-    serverAppState.deletedEntityTimestamps = {};
+  // If this is a full backup restore or force clear, wipe stale tombstones completely and bump _restoreEpoch
+  if (patch._forceClear || (patch._isRestore && patch._replaceAll) || patch._isRestore) {
+    if (patch._forceClear || (patch._isRestore && patch._replaceAll)) {
+      allowBackupShrinkOverwrite = true;
+      serverAppState.deletedEntityIds = [];
+      serverAppState.deletedEntityTimestamps = {};
+    }
+    const nextEpoch = Math.max(
+      incomingEpoch,
+      currentServerEpoch > 0 ? currentServerEpoch + 1 : 0,
+      Date.now()
+    );
+    serverAppState._restoreEpoch = nextEpoch;
+  } else if (incomingEpoch > currentServerEpoch) {
+    serverAppState._restoreEpoch = incomingEpoch;
   }
 
   if (!serverAppState.deletedEntityTimestamps || typeof serverAppState.deletedEntityTimestamps !== "object") {
@@ -556,7 +573,7 @@ export function mergePatchIntoServerState(patch: Record<string, any>) {
 
   if (typeof patch._itemsCleared === "boolean") {
     serverAppState._itemsCleared = patch._itemsCleared;
-  } else if (patch._forceClear) {
+  } else if (patch._forceClear || (patch._isRestore && patch._replaceAll)) {
     serverAppState._itemsCleared = Array.isArray(patch.items) ? patch.items.length === 0 : false;
   }
   if (Array.isArray(patch.items) && patch.items.length > 0) {
@@ -741,10 +758,11 @@ export function mergePatchIntoServerState(patch: Record<string, any>) {
         continue;
       }
 
-      // Safe update: Replace entire collection on forced clear/replacement; otherwise merge by unique ID
+      // Safe update: Replace entire collection on forced clear/full restore/replacement; otherwise merge by unique ID
       if (
         patch._forceClear ||
         patch._forceEmpty ||
+        (patch._isRestore && patch._replaceAll) ||
         (key === 'storedBills' && patch._replaceStoredBills) ||
         ((key === 'items' || key === 'specialItems') && patch._replaceItems) ||
         ((key === 'priceSnapshots' || key === 'price_snapshots') && patch._replacePriceSnapshots)
@@ -974,6 +992,7 @@ export function initServerSync(app: express.Express) {
         senderId: clientId || null,
         patch: {
           ...patch,
+          _restoreEpoch: Number(serverAppState._restoreEpoch || 0),
           ...(serverAppState.itemsVersion ? { itemsVersion: serverAppState.itemsVersion } : {}),
           deletedEntityIds: serverAppState.deletedEntityIds
         }
@@ -982,6 +1001,7 @@ export function initServerSync(app: express.Express) {
       return res.json({
         success: true,
         version: appStateVersion,
+        restoreEpoch: Number(serverAppState._restoreEpoch || 0),
         timestamp: new Date().toISOString(),
         clientCount: sseClients.size
       });
@@ -995,6 +1015,7 @@ export function initServerSync(app: express.Express) {
   const getAuthoritativeItemsPayload = () => ({
     success: true,
     version: appStateVersion,
+    _restoreEpoch: Number(serverAppState._restoreEpoch || 0),
     itemsVersion: Number(serverAppState.itemsVersion || 0),
     itemsCleared: Boolean(serverAppState._itemsCleared),
     items: Array.isArray(serverAppState.items) ? serverAppState.items : [],
@@ -1274,15 +1295,19 @@ export function initServerSync(app: express.Express) {
       broadcastSyncEvent({
         type: "sync_restore",
         version: appStateVersion,
+        _restoreEpoch: Number(serverAppState._restoreEpoch || 0),
         senderId: clientId || null,
         restoredEntityIds: mergedRestoredIds,
         entityType: type || null,
-        restoredItems: Object.keys(safeRestoredObj).length > 0 ? safeRestoredObj : null
+        restoredItems: Object.keys(safeRestoredObj).length > 0
+          ? { ...safeRestoredObj, _restoreEpoch: Number(serverAppState._restoreEpoch || 0) }
+          : null
       });
 
       return res.json({
         success: true,
         version: appStateVersion,
+        restoreEpoch: Number(serverAppState._restoreEpoch || 0),
         restoredCount: toRestoreList.length,
         timestamp: new Date().toISOString(),
         clientCount: sseClients.size

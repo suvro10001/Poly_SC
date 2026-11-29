@@ -15,7 +15,7 @@ import { cleanBranchName, isStrictSuperAdmin, isAnyAdmin } from '../utils/branch
 import { getTodayISO, formatDateDDMMYY } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { isColorApplicableCable } from '../utils/categoryHelper';
-import { matchesFlexibleSearch } from '../utils/searchHelper';
+import { matchesItemSearch } from '../utils/searchHelper';
 import {
   Factory,
   PackageCheck,
@@ -169,7 +169,7 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
         const matchBranch = (req.branchName || '').toLowerCase().includes(q);
         const matchPerson = (req.marketingPersonName || '').toLowerCase().includes(q);
         const matchItems = (req.lines || []).some((l) =>
-          matchesFlexibleSearch(`${l.itemName || ''} ${l.description || ''}`, searchQuery, `${l.itemCode || ''}`)
+          matchesItemSearch(l, searchQuery)
         );
         return matchReqNo || matchParty || matchBranch || matchPerson || matchItems;
       }
@@ -196,7 +196,8 @@ export const FactoryManager: React.FC<FactoryManagerProps> = ({
           const matchParty = (req.partyName || '').toLowerCase().includes(q);
           const matchBranch = (req.branchName || '').toLowerCase().includes(q);
           const matchBills = (req.deliveredBillNumbers || []).some((b) => b.toLowerCase().includes(q));
-          return matchReqNo || matchParty || matchBranch || matchBills;
+          const matchItems = (req.lines || []).some((l) => matchesItemSearch(l, searchQuery));
+          return matchReqNo || matchParty || matchBranch || matchBills || matchItems;
         }
         return true;
       });

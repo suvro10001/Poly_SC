@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useChallan } from '../context/ChallanContext';
 import { CatalogItem, ChallanItem } from '../types';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { DateInputWithPicker } from './DateInputWithPicker';
 import {
@@ -72,7 +72,7 @@ export const CreateChallanModal: React.FC<CreateChallanModalProps> = ({
       const matchesCategory = selectedCategory === 'ALL' || item.category === selectedCategory;
       const matchesSearch =
         itemSearchQuery.trim() === '' ||
-        matchesFlexibleSearch(`${item.name} ${item.specifications || ''} ${item.category || ''}`, itemSearchQuery);
+        matchesItemSearch(item, itemSearchQuery);
 
       return matchesCategory && matchesSearch;
     });

@@ -17,6 +17,20 @@ const argPort = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? parseInt(pro
 const isProd = process.env.NODE_ENV === "production";
 const PORT = argPort || (isProd ? (process.env.PORT ? parseInt(process.env.PORT, 10) : 3000) : 3000);
 
+// Allow LAN/cross-origin browser clients to connect directly when this instance is configured as a Local Server PC
+app.use((req, res, next) => {
+  const reqOrigin = req.headers.origin;
+  res.setHeader("Access-Control-Allow-Origin", reqOrigin ? String(reqOrigin) : "*");
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, Cache-Control");
+  res.setHeader("Access-Control-Allow-Private-Network", "true");
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+  next();
+});
+
 app.use(express.json({ limit: "100mb" }));
 
 // Mount Real-Time Multi-Device SSE & State Sync Hub

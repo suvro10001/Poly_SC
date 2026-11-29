@@ -630,23 +630,15 @@ export function reconcileCatalogItemsWithActiveSnapshot(
     if (matchIdx !== undefined) {
       matchedBaseIndices.add(matchIdx);
       const existing = existingStandard[matchIdx];
-      if (
-        !activateExplicitly &&
-        ((existing.id && (isGloballyDeletedId(existing.id) || trashedIdSet.has(existing.id))) ||
-          (snapId && (isGloballyDeletedId(snapId) || trashedIdSet.has(snapId))))
-      ) {
-        continue;
-      }
       const updated: Item = { ...existing };
 
-      if (updated.isActive === false) {
-        if (!activateExplicitly && ((updated.id && isGloballyDeletedId(updated.id)) || updated.deletedAt)) {
-          continue;
-        }
+      if (updated.isActive === false || updated.deletedAt || (updated.id && (isGloballyDeletedId(updated.id) || trashedIdSet.has(updated.id)))) {
+        const wasInactive = updated.isActive === false;
         updated.isActive = true;
         if (updated.deletedAt) delete updated.deletedAt;
-        if (updated.id && activateExplicitly) restoredIds.push(updated.id);
-        reactivatedCount++;
+        if (updated.id) restoredIds.push(updated.id);
+        if (snapId && snapId !== updated.id) restoredIds.push(snapId);
+        if (wasInactive) reactivatedCount++;
       }
 
       // Always reflect price from the active Price Update History list
@@ -682,24 +674,30 @@ export function reconcileCatalogItemsWithActiveSnapshot(
         if (resolvedCat) updated.category = resolvedCat;
       }
 
-      if (updated.id) usedIds.add(updated.id);
+      let uniqueMatchedId = String(updated.id || snapId || buildDeterministicItemId(snapCode, snapName, snapCatRaw));
+      if (usedIds.has(uniqueMatchedId)) {
+        let seq = sIdx + 1;
+        while (usedIds.has(`${uniqueMatchedId}-${seq}`)) {
+          seq++;
+        }
+        uniqueMatchedId = `${uniqueMatchedId}-${seq}`;
+      }
+      updated.id = uniqueMatchedId;
+      usedIds.add(uniqueMatchedId);
       strictStandardItems.push(updated);
     } else {
       const candidateId = snapId || buildDeterministicItemId(snapCode, snapName, snapCatRaw);
-      if (
-        !activateExplicitly &&
-        (trashedIdSet.has(candidateId) ||
-          isGloballyDeletedId(candidateId) ||
-          (snapId && (trashedIdSet.has(snapId) || isGloballyDeletedId(snapId))))
-      ) {
-        continue;
-      }
 
       let uniqueId = candidateId;
       if (usedIds.has(uniqueId)) {
-        uniqueId = `${candidateId}-${sIdx + 1}`;
+        let seq = sIdx + 1;
+        while (usedIds.has(`${candidateId}-${seq}`)) {
+          seq++;
+        }
+        uniqueId = `${candidateId}-${seq}`;
       }
       usedIds.add(uniqueId);
+      if (snapId) restoredIds.push(snapId);
 
       const resolvedCategory =
         snapCatRaw && snapCatLow !== 'general'

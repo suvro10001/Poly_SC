@@ -51,7 +51,11 @@ import {
   Coffee,
   Utensils,
   Palette,
-  Zap
+  Zap,
+  Wifi,
+  WifiOff,
+  Calendar,
+  Link2
 } from 'lucide-react';
 import {
   Item,
@@ -91,6 +95,13 @@ import { unrecordDeletedEntityIds, unrecordDeletedIdsLocally, resetGlobalDeleted
 import { safeSetStorageItem, idbSaveFailoverData, idbGetFailoverData } from '../utils/indexedDbStorage';
 import { syncSpecialItemRatesWithBaseItems } from '../utils/stockHelper';
 import { syncActiveSnapshotWithCatalogItems } from '../utils/priceCircularHelper';
+import {
+  getPartyCompositeKey,
+  findCompositeDuplicateParty,
+  partitionPartiesByCompositeDuplicate,
+  formatMarketingPersonLabel,
+  SkippedDuplicatePartyInfo
+} from '../utils/partyDeduplication';
 import { THEME_OPTIONS, AppTheme, applyTheme, getStoredTheme } from '../utils/themeManager';
 import {
   getPrimaryFirestoreAccountInfo,
@@ -128,6 +139,15 @@ import {
   executeAutomatedDailyBackup,
   AutoBackupStatus
 } from '../utils/autoBackupManager';
+import { parseDateToISO } from '../utils/dateUtils';
+import {
+  getLocalServerStatusSnapshot,
+  subscribeLocalServerStatus,
+  saveConfiguredLocalServerUrl,
+  clearConfiguredLocalServerUrl,
+  checkLocalServerHealth,
+  LocalServerStatusSnapshot
+} from '../utils/localServerRouter';
 
 export type { BackupDataPackage };
 
@@ -223,6 +243,11 @@ interface SettingsViewProps {
   conveyances?: ConveyanceEntry[];
   setConveyances?: React.Dispatch<React.SetStateAction<ConveyanceEntry[]>>;
   onRestoreAllData: (dataPkg: BackupDataPackage) => void;
+  onPurgeDateRangeRecords?: (payload: {
+    startDate: string;
+    endDate: string;
+    idsByModule: Record<string, string[]>;
+  }) => Promise<void> | void;
   scheduleCloudSync?: (slice: Record<string, any>, immediate?: boolean) => void;
   initialTab?: 'backup' | 'banks_accounts' | 'email_smtp' | 'trash' | 'system' | 'shortcuts' | 'user_roles_menus' | 'allowance_settings' | 'theme_appearance';
   currentUser?: AuthUser | null;
@@ -282,6 +307,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   colorExchanges = [],
   setColorExchanges,
   onRestoreAllData,
+  onPurgeDateRangeRecords,
   scheduleCloudSync,
   initialTab,
   currentUser,
@@ -1170,11 +1196,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     newStoredCount: number;
     existingResolvedCount: number;
     backupDate?: string;
+    skippedDuplicateParties?: Array<{
+      name: string;
+      marketingPerson: string;
+      matchType: 'existing' | 'in_batch';
+    }>;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!restoreSuccessSummary) return;
+    if (restoreSuccessSummary.skippedDuplicateParties && restoreSuccessSummary.skippedDuplicateParties.length > 0) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       setRestoreSuccessSummary(null);
     }, 1000);
@@ -1195,6 +1229,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Restore Modal Mode ('full' vs 'single')
   const [restoreModalMode, setRestoreModalMode] = useState<'full' | 'single'>('full');
+
+  // Local Server Primary + Cloud Automatic Fallback States
+  const [localServerStatus, setLocalServerStatus] = useState<LocalServerStatusSnapshot>(() => getLocalServerStatusSnapshot());
+  const [localServerUrlInput, setLocalServerUrlInput] = useState<string>(() => getLocalServerStatusSnapshot().configuredUrl || '');
+  const [localServerInputError, setLocalServerInputError] = useState<string | null>(null);
+  const [isTestingLocalServer, setIsTestingLocalServer] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsubscribe = subscribeLocalServerStatus((snap) => {
+      setLocalServerStatus(snap);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Date-Range Local Backup & Cloud Purge States
+  const [purgeStartDate, setPurgeStartDate] = useState<string>('');
+  const [purgeEndDate, setPurgeEndDate] = useState<string>('');
+  const [showConfirmDateRangePurgeModal, setShowConfirmDateRangePurgeModal] = useState<boolean>(false);
+  const [isPurgingDateRange, setIsPurgingDateRange] = useState<boolean>(false);
+
   // Live System Database Record Counts & Statistics
   const cleanBankDeposits = useMemo(() => {
     return bankDeposits.filter((d) => !d.isAutoDeposit && !d.id.startsWith('auto-ho-'));
@@ -1311,7 +1365,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMsg({ text, type: type === 'info' ? 'success' : type });
-    setTimeout(() => setToastMsg(null), 4000);
+    setTimeout(() => setToastMsg(null), text.length > 90 ? 7000 : 4000);
   };
 
   // Automated Daily Cloud Backup States
@@ -1416,23 +1470,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     });
 
-    const currentPartyIds = new Set(parties.map((p) => p.id));
-    const currentPartyNames = new Set(parties.map((p) => (p.name || '').trim().toLowerCase()));
+    const combinedSalespersonsForParties = [...salespersons, ...inSalespersons];
+    const currentPartyCompositeKeys = new Set(
+      parties.map((p) => getPartyCompositeKey(p, combinedSalespersonsForParties)).filter(Boolean)
+    );
+    const seenIncomingPartyKeys = new Set<string>();
     let newParties = 0, conflictParties = 0;
     inParties.forEach((p) => {
-      const isConflict = currentPartyIds.has(p.id) || currentPartyNames.has((p.name || '').trim().toLowerCase());
+      const compKey = getPartyCompositeKey(p, combinedSalespersonsForParties);
+      const isConflict =
+        (compKey && (currentPartyCompositeKeys.has(compKey) || seenIncomingPartyKeys.has(compKey))) ||
+        false;
       if (isConflict) {
         conflictParties++;
         if (conflictDetails.length < 15) {
+          const spLabel = formatMarketingPersonLabel(p, combinedSalespersonsForParties);
           conflictDetails.push({
             type: 'Customer / Party',
-            key: p.name,
-            currentLabel: `Existing: ${p.name} (${p.phone || 'No phone'})`,
-            incomingLabel: `Backup: ${p.name} (${p.phone || 'No phone'})`
+            key: `${p.name} (${spLabel})`,
+            currentLabel: `Existing: ${p.name} — SP: ${spLabel}`,
+            incomingLabel: `Backup: ${p.name} — SP: ${spLabel}`
           });
         }
       } else {
         newParties++;
+        if (compKey) seenIncomingPartyKeys.add(compKey);
       }
     });
 
@@ -1610,7 +1672,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const rawD: any = d;
     const present: Record<string, boolean> | undefined = rawD._presentModules;
     const isSingleRecord = Boolean(rawD._isSingleRecord);
-    const effectiveStrategy = isSingleRecord && strategy === 'overwrite_existing' ? 'single_upsert' : strategy;
+    const isDateRange = Boolean(pkg.isDateRangeBackup || pkg.backupType === 'date_range' || pkg.dateRange || rawD._isDateRangeBackup);
+    const effectiveStrategy = (isSingleRecord || isDateRange) && strategy === 'overwrite_existing' ? 'single_upsert' : strategy;
 
     const hasModInBackup = (modKey: string, parsedArr: any[]): boolean => {
       if (present && typeof present === 'object') {
@@ -1670,35 +1733,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
     }
 
-    // 2. Parties (Customer Directory)
+    // 2. Parties (Customer Directory) — composite key uniqueness: Party Name + Marketing Person / Sales Officer
     let mergedParties: Party[] = [...parties];
+    let skippedDuplicateParties: SkippedDuplicatePartyInfo[] = [];
+    const combinedSpForParties = [...salespersons, ...inSalespersons];
     const applyParties = modulesToRestore.parties && hasModInBackup('parties', inParties);
     if (applyParties) {
       if (effectiveStrategy === 'overwrite_existing') {
-        mergedParties = inParties;
+        const { uniqueParties, skippedDuplicates } = partitionPartiesByCompositeDuplicate(
+          inParties,
+          [],
+          combinedSpForParties
+        );
+        mergedParties = uniqueParties;
+        skippedDuplicateParties = skippedDuplicates;
       } else {
         const res = [...parties];
-        const byId = new Map<string, number>();
-        const byName = new Map<string, number>();
+        const byId = new Set<string>(res.map((x) => x.id).filter(Boolean));
+        const byCompositeKey = new Map<string, number>();
         res.forEach((x, idx) => {
-          if (x.id) byId.set(x.id, idx);
-          const nm = (x.name || '').trim().toLowerCase();
-          if (nm && !byName.has(nm)) byName.set(nm, idx);
+          const ck = getPartyCompositeKey(x, combinedSpForParties);
+          if (ck && !byCompositeKey.has(ck)) byCompositeKey.set(ck, idx);
         });
         inParties.forEach((p) => {
-          const nm = (p.name || '').trim().toLowerCase();
-          const existingIdx = (p.id && byId.has(p.id)) ? byId.get(p.id)! : (nm && byName.has(nm) ? byName.get(nm)! : -1);
-          if (existingIdx >= 0) {
+          const ck = getPartyCompositeKey(p, combinedSpForParties);
+          if (!ck) return;
+          const compIdx = byCompositeKey.has(ck) ? byCompositeKey.get(ck)! : -1;
+          if (compIdx >= 0) {
             if (effectiveStrategy === 'single_upsert') {
-              res[existingIdx] = { ...res[existingIdx], ...p };
-            } else if (effectiveStrategy === 'keep_both') {
-              res.push({ ...p, id: `party-restored-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: `${p.name} (Backup)` });
+              res[compIdx] = { ...res[compIdx], ...p, id: res[compIdx].id };
+            } else {
+              // Automatically ignore/skip exact composite duplicates (same Party Name + Marketing Person)
+              skippedDuplicateParties.push({
+                incoming: p,
+                existing: res[compIdx],
+                matchType: 'existing',
+                marketingPersonLabel: formatMarketingPersonLabel(p, combinedSpForParties)
+              });
             }
           } else {
+            const safeId =
+              p.id && !byId.has(p.id)
+                ? p.id
+                : `party-restored-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const entryToPush = safeId === p.id ? p : { ...p, id: safeId };
             const newIdx = res.length;
-            res.push(p);
-            if (p.id) byId.set(p.id, newIdx);
-            if (nm) byName.set(nm, newIdx);
+            res.push(entryToPush);
+            byId.add(safeId);
+            byCompositeKey.set(ck, newIdx);
           }
         });
         mergedParties = res;
@@ -2060,9 +2142,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return {
       version: pkg.version || '1.0.0',
       backupDate: pkg.backupDate || new Date().toISOString(),
+      ...(pkg.backupType ? { backupType: pkg.backupType } : {}),
+      ...(isDateRange ? { isDateRangeBackup: true, backupType: pkg.backupType || 'date_range' } : {}),
+      ...(pkg.dateRange ? { dateRange: pkg.dateRange } : {}),
       appTitle: pkg.appTitle || 'Polycables Store & Billing System',
       data: {
         ...d,
+        ...(isDateRange ? { _isDateRangeBackup: true } : {}),
         _presentModules: {
           items: applyItems,
           parties: applyParties,
@@ -2102,7 +2188,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         bankList: mergedBankList,
         accountList: mergedAccountList,
         customCategories: mergedCustomCategories,
-        orderedCategories: mergedOrderedCategories
+        orderedCategories: mergedOrderedCategories,
+        ...(skippedDuplicateParties.length > 0 ? { _skippedDuplicateParties: skippedDuplicateParties } : {})
       } as any
     };
   };
@@ -2289,6 +2376,285 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       showToast('Comprehensive Backup Package exported! All items, bills, cheques & records included.', 'success');
     } catch (err: any) {
       showToast('Export failed: ' + (err?.message || err), 'error');
+    }
+  };
+
+  // 1A. Local Server Connection Handlers
+  const handleSaveLocalServerUrl = async () => {
+    setLocalServerInputError(null);
+    setIsTestingLocalServer(true);
+    try {
+      const res = await saveConfiguredLocalServerUrl(localServerUrlInput);
+      if (!res.ok) {
+        setLocalServerInputError(res.error || 'Invalid Local Server URL.');
+        showToast(res.error || 'Invalid Local Server URL.', 'error');
+        return;
+      }
+      setLocalServerUrlInput(res.snapshot.configuredUrl || '');
+      if (!res.snapshot.configuredUrl) {
+        showToast('Local Server cleared. Using Cloud database directly.', 'success');
+      } else if (res.snapshot.status === 'online') {
+        showToast(`✓ Local Server connected (${res.snapshot.latencyMs ?? 1}ms). Routing primary requests locally.`, 'success');
+      } else {
+        showToast(`Local Server saved (${res.snapshot.configuredUrl}), currently offline — Cloud fallback active.`, 'error');
+      }
+    } finally {
+      setIsTestingLocalServer(false);
+    }
+  };
+
+  const handleTestLocalServerConnection = async () => {
+    setLocalServerInputError(null);
+    setIsTestingLocalServer(true);
+    try {
+      const target = localServerUrlInput.trim() || localServerStatus.configuredUrl;
+      if (!target) {
+        setLocalServerInputError('Enter a Local Server URL first (e.g. http://192.168.1.100:3000).');
+        return;
+      }
+      const snap = await checkLocalServerHealth(target);
+      if (snap.status === 'online') {
+        showToast(`✓ Local Server Online (${snap.latencyMs ?? 1}ms latency).`, 'success');
+      } else {
+        const msg = snap.lastError || 'Local Server unreachable — Cloud fallback active.';
+        if (msg.toLowerCase().includes('invalid') || msg.toLowerCase().includes('only http') || msg.toLowerCase().includes('port')) {
+          setLocalServerInputError(msg);
+        }
+        showToast(`Local Server Offline: ${msg}`, 'error');
+      }
+    } finally {
+      setIsTestingLocalServer(false);
+    }
+  };
+
+  const handleClearLocalServerUrl = () => {
+    clearConfiguredLocalServerUrl();
+    setLocalServerUrlInput('');
+    setLocalServerInputError(null);
+    showToast('Local Server disconnected. Cloud database is active.', 'success');
+  };
+
+  // 1B-Range. Date-Range Record Preview & Verified Local Backup + Cloud Purge
+  const isRecordInDateRange = (rawDate: any, fallbackDate: any, startISO: string, endISO: string): boolean => {
+    if (!startISO || !endISO) return false;
+    const iso = parseDateToISO(rawDate) || parseDateToISO(fallbackDate);
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+    return iso >= startISO && iso <= endISO;
+  };
+
+  const dateRangePreview = useMemo(() => {
+    const s = purgeStartDate;
+    const e = purgeEndDate;
+    const invalidOrder = Boolean(s && e && s > e);
+    if (!s || !e || invalidOrder) {
+      return {
+        ready: false,
+        invalidOrder,
+        storedBills: [] as StoredBill[],
+        collections: [] as CollectionMR[],
+        expenses: [] as ExpenseEntry[],
+        bankDeposits: [] as BankDeposit[],
+        deliveryChallans: [] as DeliveryChallan[],
+        stockReturns: [] as StockReturnChallan[],
+        factoryImports: [] as FactoryImportChallan[],
+        colorExchanges: [] as ColorExchangeChallan[],
+        conveyances: [] as ConveyanceEntry[],
+        requisitions: [] as Requisition[],
+        closings: [] as any[],
+        totalCount: 0
+      };
+    }
+    const rBills = storedBills.filter((b) => isRecordInDateRange(b.header?.date, b.savedAt, s, e));
+    const rColls = collections.filter((c) => isRecordInDateRange(c.date, c.savedAt, s, e));
+    const rExps = expenses.filter((ex) => isRecordInDateRange(ex.date, (ex as any).savedAt, s, e));
+    const rDeps = cleanBankDeposits.filter((dp) => isRecordInDateRange(dp.depositDate || dp.date, dp.savedAt, s, e));
+    const rChallans = deliveryChallans.filter((ch) => isRecordInDateRange((ch as any).date || (ch as any).challanDate, ch.savedAt, s, e));
+    const rReturns = stockReturns.filter((rt) => isRecordInDateRange(rt.date, rt.savedAt, s, e));
+    const rImports = factoryImports.filter((fi) => isRecordInDateRange(fi.date, fi.savedAt, s, e));
+    const rColorEx = colorExchanges.filter((ce) => isRecordInDateRange((ce as any).date, ce.savedAt, s, e));
+    const rConvs = effectiveConveyances.filter((cv) => isRecordInDateRange((cv as any).date, cv.savedAt, s, e));
+    const rReqs = effectiveRequisitions.filter((rq) => isRecordInDateRange((rq as any).date, rq.createdAt, s, e));
+    const rClosings = (closings || []).filter((cl: any) => isRecordInDateRange(cl?.date || cl?.endDate, cl?.closingTimestamp, s, e));
+    const totalCount =
+      rBills.length + rColls.length + rExps.length + rDeps.length + rChallans.length +
+      rReturns.length + rImports.length + rColorEx.length + rConvs.length + rReqs.length + rClosings.length;
+
+    return {
+      ready: true,
+      invalidOrder: false,
+      storedBills: rBills,
+      collections: rColls,
+      expenses: rExps,
+      bankDeposits: rDeps,
+      deliveryChallans: rChallans,
+      stockReturns: rReturns,
+      factoryImports: rImports,
+      colorExchanges: rColorEx,
+      conveyances: rConvs,
+      requisitions: rReqs,
+      closings: rClosings,
+      totalCount
+    };
+  }, [
+    purgeStartDate,
+    purgeEndDate,
+    storedBills,
+    collections,
+    expenses,
+    cleanBankDeposits,
+    deliveryChallans,
+    stockReturns,
+    factoryImports,
+    colorExchanges,
+    effectiveConveyances,
+    effectiveRequisitions,
+    closings
+  ]);
+
+  const handleBackupAndPurgeDateRange = async () => {
+    if (!dateRangePreview.ready || dateRangePreview.totalCount === 0) {
+      showToast('Select a valid date range with matching records first.', 'error');
+      return;
+    }
+    setIsPurgingDateRange(true);
+    try {
+      // 1. Hydrate full stored bills & bank deposits with attachments from IndexedDB before archiving
+      let hydratedBills = dateRangePreview.storedBills;
+      try {
+        const idbBills = await idbGetFailoverData('polycables_stored_bills');
+        if (Array.isArray(idbBills) && idbBills.length > 0) {
+          const idbMap = new Map(idbBills.map((b: any) => [b.id, b]));
+          hydratedBills = hydratedBills.map((b) => {
+            const match = idbMap.get(b.id);
+            return match && match.receivedCopy && !b.receivedCopy ? { ...b, receivedCopy: match.receivedCopy } : b;
+          });
+        }
+      } catch {}
+
+      let hydratedDeposits = dateRangePreview.bankDeposits;
+      try {
+        const idbDeposits = await idbGetFailoverData('polycables_bank_deposits');
+        if (Array.isArray(idbDeposits) && idbDeposits.length > 0) {
+          const idbMap = new Map(idbDeposits.map((d: any) => [d.id, d]));
+          hydratedDeposits = hydratedDeposits.map((d) => {
+            const match = idbMap.get(d.id);
+            return match && (match.slipUrl || match.slipImage) && !d.slipUrl && !d.slipImage
+              ? { ...d, slipUrl: match.slipUrl || d.slipUrl, slipImage: match.slipImage || d.slipImage }
+              : d;
+          });
+        }
+      } catch {}
+
+      const rangePkg: BackupDataPackage = {
+        version: '2.0.0',
+        backupDate: new Date().toISOString(),
+        backupType: 'date_range',
+        isDateRangeBackup: true,
+        dateRange: { startDate: purgeStartDate, endDate: purgeEndDate },
+        appTitle: `Polycables Date-Range Archive (${purgeStartDate} to ${purgeEndDate})`,
+        stats: {
+          totalStoredBills: hydratedBills.length,
+          totalDeliveryChallans: dateRangePreview.deliveryChallans.length,
+          totalMasterItems: 0,
+          totalParties: 0,
+          totalSalespersons: 0,
+          totalFactoryImports: dateRangePreview.factoryImports.length,
+          totalStockReturns: dateRangePreview.stockReturns.length,
+          totalExpenses: dateRangePreview.expenses.length,
+          totalCollections: dateRangePreview.collections.length,
+          totalBankDeposits: hydratedDeposits.length,
+          totalRequisitions: dateRangePreview.requisitions.length,
+          totalCollectionAmount: dateRangePreview.collections.reduce((s, c) => s + (c.amount || 0), 0),
+          totalExpenseAmount: dateRangePreview.expenses.reduce((s, ex) => s + (ex.amount || 0), 0),
+          totalDepositAmount: hydratedDeposits.reduce((s, dp) => s + (dp.amount || 0), 0),
+          totalSalesAmount: hydratedBills.reduce((s, b) => s + (b.grandTotal || 0), 0)
+        },
+        data: {
+          _isDateRangeBackup: true,
+          _presentModules: {
+            storedBills: hydratedBills.length > 0,
+            collections: dateRangePreview.collections.length > 0,
+            expenses: dateRangePreview.expenses.length > 0,
+            bankDeposits: hydratedDeposits.length > 0,
+            deliveryChallans: dateRangePreview.deliveryChallans.length > 0,
+            stockReturns: dateRangePreview.stockReturns.length > 0,
+            factoryImports: dateRangePreview.factoryImports.length > 0,
+            colorExchanges: dateRangePreview.colorExchanges.length > 0,
+            conveyances: dateRangePreview.conveyances.length > 0,
+            requisitions: dateRangePreview.requisitions.length > 0,
+            closings: dateRangePreview.closings.length > 0
+          },
+          storedBills: hydratedBills,
+          collections: dateRangePreview.collections,
+          expenses: dateRangePreview.expenses,
+          bankDeposits: hydratedDeposits,
+          deliveryChallans: dateRangePreview.deliveryChallans,
+          stockReturns: dateRangePreview.stockReturns,
+          factoryImports: dateRangePreview.factoryImports,
+          colorExchanges: dateRangePreview.colorExchanges,
+          conveyances: dateRangePreview.conveyances,
+          requisitions: dateRangePreview.requisitions,
+          closings: dateRangePreview.closings
+        } as any
+      };
+
+      // 2. Serialize & verify archive integrity BEFORE triggering download or deleting anything
+      const jsonStr = JSON.stringify(rangePkg, null, 2);
+      if (!jsonStr || jsonStr.length < 20) {
+        throw new Error('Generated backup archive was empty.');
+      }
+      const verifiedParsed = JSON.parse(jsonStr);
+      if (!verifiedParsed?.isDateRangeBackup || !verifiedParsed?.data) {
+        throw new Error('Backup integrity verification failed.');
+      }
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      if (blob.size === 0) {
+        throw new Error('Backup file size is 0 bytes.');
+      }
+
+      // 3. Trigger local JSON download and allow browser download pipeline to flush
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `polycables_archive_${purgeStartDate}_to_${purgeEndDate}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      URL.revokeObjectURL(url);
+
+      // 4. Delete purged IDs from Cloud, Local Server, and Active Storage ONLY after download verified
+      const extractIdList = (arr: any[]) => arr.map((x) => String(x?.id || '')).filter(Boolean);
+      const idsByModule: Record<string, string[]> = {
+        storedBills: extractIdList(hydratedBills),
+        collections: extractIdList(dateRangePreview.collections),
+        expenses: extractIdList(dateRangePreview.expenses),
+        bankDeposits: extractIdList(hydratedDeposits),
+        deliveryChallans: extractIdList(dateRangePreview.deliveryChallans),
+        stockReturns: extractIdList(dateRangePreview.stockReturns),
+        factoryImports: extractIdList(dateRangePreview.factoryImports),
+        colorExchanges: extractIdList(dateRangePreview.colorExchanges),
+        conveyances: extractIdList(dateRangePreview.conveyances),
+        requisitions: extractIdList(dateRangePreview.requisitions),
+        closings: extractIdList(dateRangePreview.closings)
+      };
+
+      const purgedTotal = dateRangePreview.totalCount;
+      await onPurgeDateRangeRecords?.({
+        startDate: purgeStartDate,
+        endDate: purgeEndDate,
+        idsByModule
+      });
+
+      setShowConfirmDateRangePurgeModal(false);
+      showToast(
+        `✓ Exported ${purgedTotal} records (${purgeStartDate} to ${purgeEndDate}) locally & removed them from Cloud.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(`Backup & Purge aborted safely — no cloud records were deleted (${err?.message || err}).`, 'error');
+    } finally {
+      setIsPurgingDateRange(false);
     }
   };
 
@@ -2559,6 +2925,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
     const d = uploadedFileContent.data || (uploadedFileContent as any) || {};
+    const isDateRangeFile = Boolean(
+      uploadedFileContent.isDateRangeBackup ||
+      uploadedFileContent.backupType === 'date_range' ||
+      uploadedFileContent.dateRange ||
+      (d as any)._isDateRangeBackup
+    );
+    const mergeByIdSafe = <T extends { id?: any }>(existing: T[], incoming: T[]): T[] => {
+      if (!isDateRangeFile) return incoming;
+      const map = new Map<string, T>();
+      existing.forEach((x) => {
+        if (x?.id) map.set(String(x.id), x);
+      });
+      incoming.forEach((x) => {
+        if (x?.id && !map.has(String(x.id))) {
+          map.set(String(x.id), x);
+        }
+      });
+      return Array.from(map.values());
+    };
     const extractIds = (arr: any[]): string[] =>
       (arr || []).flatMap((x: any) => [x?.id, x?._id].filter(Boolean).map(String));
 
@@ -2577,7 +2962,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           body: JSON.stringify({ clientId: getClientSyncId(), ids, type: modKey, restoredItems: patch })
         }).catch(() => {});
       }
-      scheduleCloudSync?.(patch, true);
+      scheduleCloudSync?.(isDateRangeFile ? { ...patch, _isDateRangeRestore: true } : patch, true);
     };
 
     try {
@@ -2595,16 +2980,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         unrecordDeletedIdsLocally(ids);
         removeIdsFromAllTrashStorages(ids);
         try { localStorage.removeItem('polycables_trashed_bills'); } catch {}
-        setStoredBills(rawBills);
-        const lightBills = toLightBillsForLocalStorage(rawBills);
-        safeSetStorageItem('polycables_stored_bills', JSON.stringify(lightBills), rawBills);
-        idbSaveFailoverData('polycables_stored_bills', rawBills).catch(() => {});
+        const targetBills = mergeByIdSafe(storedBills, rawBills);
+        setStoredBills(targetBills);
+        const lightBills = toLightBillsForLocalStorage(targetBills);
+        safeSetStorageItem('polycables_stored_bills', JSON.stringify(lightBills), targetBills);
+        idbSaveFailoverData('polycables_stored_bills', targetBills).catch(() => {});
         markIdsRestoredAndSync(ids, {
           _isRestore: true,
           _forceEmpty: false,
-          _replaceStoredBills: true,
+          ...(!isDateRangeFile ? { _replaceStoredBills: true } : {}),
           restoredEntityIds: ids,
-          storedBills: rawBills
+          storedBills: targetBills
         });
         showToast(`✓ Successfully restored ${rawBills.length} Invoices!`, 'success');
       } else if (modKey === 'items') {
@@ -2648,12 +3034,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           showToast('No valid customers found in this backup file.', 'error');
           return;
         }
-        const ids = extractIds(rawParties);
-        setParties(rawParties);
-        safeSetStorageItem('polycables_parties', JSON.stringify(rawParties), rawParties);
-        idbSaveFailoverData('polycables_parties', rawParties).catch(() => {});
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, parties: rawParties });
-        showToast(`✓ Successfully restored ${rawParties.length} Customers!`, 'success');
+        const combinedSp = [...salespersons, ...(Array.isArray(d.salespersons) ? d.salespersons : [])];
+        const { uniqueParties, skippedDuplicates } = partitionPartiesByCompositeDuplicate(
+          rawParties,
+          parties,
+          combinedSp
+        );
+        const existingIdSet = new Set(parties.map((p) => p.id));
+        const normalizedUnique = uniqueParties.map((p) =>
+          existingIdSet.has(p.id)
+            ? { ...p, id: `party-restored-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }
+            : p
+        );
+        const targetParties = [...parties, ...normalizedUnique];
+        const ids = extractIds(targetParties);
+        if (normalizedUnique.length > 0) {
+          setParties(targetParties);
+          safeSetStorageItem('polycables_parties', JSON.stringify(targetParties), targetParties);
+          idbSaveFailoverData('polycables_parties', targetParties).catch(() => {});
+          markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, parties: targetParties });
+        }
+        if (skippedDuplicates.length > 0) {
+          showToast(
+            normalizedUnique.length > 0
+              ? `✓ Restored ${normalizedUnique.length} Customer(s). Skipped ${skippedDuplicates.length} duplicate(s) matching Party Name + Marketing Person.`
+              : `Skipped ${skippedDuplicates.length} duplicate Customer(s) — all already exist for their Marketing Person.`,
+            normalizedUnique.length > 0 ? 'success' : 'error'
+          );
+        } else {
+          showToast(`✓ Successfully restored ${normalizedUnique.length} Customers!`, 'success');
+        }
       } else if (modKey === 'salespersons') {
         const rawSp = (Array.isArray(d.salespersons) ? d.salespersons : [])
           .filter((s: any) => s && typeof s === 'object' && s.id && !isUnassignedAdminRecord(s));
@@ -2678,9 +3088,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawColl);
-        setCollections(rawColl);
-        safeSetStorageItem('polycables_collections', JSON.stringify(rawColl), rawColl);
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, collections: rawColl });
+        const targetColl = mergeByIdSafe(collections, rawColl);
+        setCollections(targetColl);
+        safeSetStorageItem('polycables_collections', JSON.stringify(targetColl), targetColl);
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, collections: targetColl });
         showToast(`✓ Successfully restored ${rawColl.length} Collections!`, 'success');
       } else if (modKey === 'expenses') {
         const rawExp = (Array.isArray(d.expenses) ? d.expenses : [])
@@ -2690,9 +3101,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawExp);
-        setExpenses(rawExp);
-        safeSetStorageItem('polycables_expenses', JSON.stringify(rawExp), rawExp);
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, expenses: rawExp });
+        const targetExp = mergeByIdSafe(expenses, rawExp);
+        setExpenses(targetExp);
+        safeSetStorageItem('polycables_expenses', JSON.stringify(targetExp), targetExp);
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, expenses: targetExp });
         showToast(`✓ Successfully restored ${rawExp.length} Expenses!`, 'success');
       } else if (modKey === 'deposits') {
         const rawDep = (Array.isArray(d.bankDeposits) ? d.bankDeposits : (Array.isArray(d.bank_deposits) ? d.bank_deposits : []))
@@ -2702,10 +3114,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawDep);
-        setBankDeposits(rawDep);
-        safeSetStorageItem('polycables_bank_deposits', JSON.stringify(rawDep), rawDep);
-        idbSaveFailoverData('polycables_bank_deposits', rawDep).catch(() => {});
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, bankDeposits: rawDep });
+        const targetDep = mergeByIdSafe(bankDeposits.filter((dp) => !dp.isAutoDeposit && !String(dp.id || '').startsWith('auto-ho-')), rawDep);
+        setBankDeposits(targetDep);
+        safeSetStorageItem('polycables_bank_deposits', JSON.stringify(targetDep), targetDep);
+        idbSaveFailoverData('polycables_bank_deposits', targetDep).catch(() => {});
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, bankDeposits: targetDep });
         showToast(`✓ Successfully restored ${rawDep.length} Bank Deposits!`, 'success');
       } else if (modKey === 'factory_in') {
         const rawImports = (Array.isArray(d.factoryImports) ? d.factoryImports : (Array.isArray(d.factory_imports) ? d.factory_imports : []))
@@ -2715,9 +3128,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawImports);
-        setFactoryImports(rawImports);
-        safeSetStorageItem('polycables_factory_imports', JSON.stringify(rawImports), rawImports);
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, factoryImports: rawImports });
+        const targetImports = mergeByIdSafe(factoryImports, rawImports);
+        setFactoryImports(targetImports);
+        safeSetStorageItem('polycables_factory_imports', JSON.stringify(targetImports), targetImports);
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, factoryImports: targetImports });
         showToast(`✓ Successfully restored ${rawImports.length} Factory In Challans!`, 'success');
       } else if (modKey === 'returns') {
         const rawReturns = (Array.isArray(d.stockReturns) ? d.stockReturns : (Array.isArray(d.stock_returns) ? d.stock_returns : []))
@@ -2727,9 +3141,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawReturns);
-        setStockReturns(rawReturns);
-        safeSetStorageItem('polycables_stock_returns', JSON.stringify(rawReturns), rawReturns);
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, stockReturns: rawReturns });
+        const targetReturns = mergeByIdSafe(stockReturns, rawReturns);
+        setStockReturns(targetReturns);
+        safeSetStorageItem('polycables_stock_returns', JSON.stringify(targetReturns), targetReturns);
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, stockReturns: targetReturns });
         showToast(`✓ Successfully restored ${rawReturns.length} Stock Returns!`, 'success');
       } else if (modKey === 'categories') {
         const customCat = (Array.isArray(d.customCategories) ? d.customCategories : []).filter((c: any) => typeof c === 'string' && c.trim());
@@ -2828,11 +3243,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           _forceEmpty: false,
           restoredEntityIds: ids
         };
+        let addedPartyCount = 0;
+        let skippedPartyCount = 0;
         if (rawParties.length > 0) {
-          setParties(rawParties);
-          safeSetStorageItem('polycables_parties', JSON.stringify(rawParties), rawParties);
-          idbSaveFailoverData('polycables_parties', rawParties).catch(() => {});
-          syncPatch.parties = rawParties;
+          const combinedSp = [...salespersons, ...(Array.isArray(d.salespersons) ? d.salespersons : [])];
+          const { uniqueParties, skippedDuplicates } = partitionPartiesByCompositeDuplicate(
+            rawParties,
+            parties,
+            combinedSp
+          );
+          const existingIdSet = new Set(parties.map((p) => p.id));
+          const normalizedUnique = uniqueParties.map((p) =>
+            existingIdSet.has(p.id)
+              ? { ...p, id: `party-restored-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }
+              : p
+          );
+          addedPartyCount = normalizedUnique.length;
+          skippedPartyCount = skippedDuplicates.length;
+          if (normalizedUnique.length > 0) {
+            const targetParties = [...parties, ...normalizedUnique];
+            setParties(targetParties);
+            safeSetStorageItem('polycables_parties', JSON.stringify(targetParties), targetParties);
+            idbSaveFailoverData('polycables_parties', targetParties).catch(() => {});
+            syncPatch.parties = targetParties;
+          }
         }
         if (rawBills.length > 0) {
           setStoredBills(rawBills);
@@ -2853,7 +3287,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           syncPatch.closings = rawClosings;
         }
         markIdsRestoredAndSync(ids, syncPatch);
-        showToast(`✓ Successfully restored Party & Statement records (${rawParties.length} customers, ${rawBills.length} invoices)!`, 'success');
+        showToast(
+          skippedPartyCount > 0
+            ? `✓ Restored ${addedPartyCount} customers (${skippedPartyCount} duplicate(s) skipped) & ${rawBills.length} invoices!`
+            : `✓ Successfully restored Party & Statement records (${addedPartyCount} customers, ${rawBills.length} invoices)!`,
+          'success'
+        );
       } else if (modKey === 'conveyances') {
         const rawConv = (Array.isArray(d.conveyances) ? d.conveyances : (Array.isArray((d as any).conveyanceBills) ? (d as any).conveyanceBills : [])).filter((c: any) => c && typeof c === 'object' && c.id);
         if (rawConv.length === 0) {
@@ -2861,10 +3300,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawConv);
-        if (propsSetConveyances) propsSetConveyances(rawConv);
-        safeSetStorageItem('polycables_conveyances', JSON.stringify(rawConv), rawConv);
-        idbSaveFailoverData('polycables_conveyances', rawConv).catch(() => {});
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, conveyances: rawConv });
+        const targetConv = mergeByIdSafe(effectiveConveyances, rawConv);
+        if (propsSetConveyances) propsSetConveyances(targetConv);
+        safeSetStorageItem('polycables_conveyances', JSON.stringify(targetConv), targetConv);
+        idbSaveFailoverData('polycables_conveyances', targetConv).catch(() => {});
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, conveyances: targetConv });
         showToast(`✓ Successfully restored Conveyance Bills (${rawConv.length} records)!`, 'success');
       } else if (modKey === 'branches') {
         const rawBr = (Array.isArray(d.branches) ? d.branches : (Array.isArray((d as any).salesCenters) ? (d as any).salesCenters : (Array.isArray((d as any).sales_centers) ? (d as any).sales_centers : (Array.isArray((d as any).outlets) ? (d as any).outlets : (Array.isArray((d as any).showrooms) ? (d as any).showrooms : [])))))
@@ -2885,9 +3325,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         const ids = extractIds(rawReq);
-        if (setRequisitions) setRequisitions(rawReq);
-        safeSetStorageItem('polycables_requisitions', JSON.stringify(rawReq), rawReq);
-        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, requisitions: rawReq });
+        const targetReq = mergeByIdSafe(effectiveRequisitions, rawReq);
+        if (setRequisitions) setRequisitions(targetReq);
+        safeSetStorageItem('polycables_requisitions', JSON.stringify(targetReq), targetReq);
+        markIdsRestoredAndSync(ids, { _isRestore: true, _forceEmpty: false, restoredEntityIds: ids, requisitions: targetReq });
         showToast(`✓ Successfully restored ${rawReq.length} Requisitions!`, 'success');
       }
       setShowConfirmRestoreModal(false);
@@ -2964,24 +3405,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleRestoreSinglePartyRecord = (targetParty: Party) => {
     try {
+      const existingDup = findCompositeDuplicateParty(targetParty, parties, salespersons);
+      if (existingDup) {
+        const mktLabel = formatMarketingPersonLabel(targetParty, salespersons);
+        setUploadedSingleParty(null);
+        setUploadedFileName('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        showToast(
+          `Skipped duplicate customer "${targetParty.name}" (${mktLabel}) — already exists in directory.`,
+          'error'
+        );
+        return;
+      }
+
       localStorage.setItem('polycables_last_restore_time', String(Date.now()));
       if (targetParty.id) {
         unrecordDeletedEntityIds([targetParty.id]);
         removeIdsFromAllTrashStorages([targetParty.id]);
       }
       setParties((prev) => {
-        const idx = prev.findIndex(
-          (p) => p.id === targetParty.id || p.name.trim().toLowerCase() === targetParty.name.trim().toLowerCase()
-        );
-        let next: Party[];
-        if (idx !== -1) {
-          next = [...prev];
-          next[idx] = { ...prev[idx], ...targetParty };
-        } else {
-          next = [...prev, targetParty];
-        }
+        if (findCompositeDuplicateParty(targetParty, prev, salespersons)) return prev;
+        const safeId =
+          targetParty.id && !prev.some((p) => p.id === targetParty.id)
+            ? targetParty.id
+            : `party-restored-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const entryToAdd = safeId === targetParty.id ? targetParty : { ...targetParty, id: safeId };
+        const next = [...prev, entryToAdd];
         safeSetStorageItem('polycables_parties', JSON.stringify(next), next);
-        scheduleCloudSync?.({ _isRestore: true, restoredEntityIds: targetParty.id ? [targetParty.id] : [], parties: next }, true);
+        scheduleCloudSync?.({ _isRestore: true, restoredEntityIds: [safeId], parties: next }, true);
         return next;
       });
       setUploadedSingleParty(null);
@@ -3231,12 +3682,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           throw new Error('Unrecognized backup JSON structure. No valid records or modules were found.');
         }
 
+        const isDateRangeFile = Boolean(
+          parsed?.isDateRangeBackup ||
+          parsed?.backupType === 'date_range' ||
+          parsed?.dateRange ||
+          rawData?._isDateRangeBackup
+        );
+        if (isDateRangeFile) {
+          sanitizedData._isDateRangeBackup = true;
+        }
+
         const pkg: BackupDataPackage = {
           version: parsed.version || '2.0.0',
           backupDate: parsed.backupDate || new Date().toISOString(),
+          ...(parsed.backupType ? { backupType: parsed.backupType } : {}),
+          ...(isDateRangeFile ? { isDateRangeBackup: true, backupType: parsed.backupType || 'date_range' } : {}),
+          ...(parsed.dateRange ? { dateRange: parsed.dateRange } : {}),
           appTitle: parsed.appTitle || 'Polycables Store & Billing System Backup',
           data: sanitizedData
         };
+
+        if (isDateRangeFile) {
+          setRestoreConflictStrategy('keep_existing');
+        }
 
         const diff = computeRestoreDiff(pkg);
         setRestoreConflictDiff(diff);
@@ -3266,19 +3734,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!uploadedFileContent) return;
 
     try {
-      // Clear deleted entity tombstones BEFORE merging and restoring so restored records are never dropped
-      resetGlobalDeletedIds();
-      try {
-        localStorage.setItem('polycables_last_restore_time', String(Date.now()));
-        localStorage.removeItem('polycables_global_deleted_ids');
-        localStorage.removeItem('polycables_deleted_entity_ids');
-        localStorage.removeItem('polycables_deleted_item_ids');
-        localStorage.removeItem('polycables_deleted_salespersons');
-        localStorage.removeItem('polycables_trashed_users');
-        localStorage.removeItem('polycables_trashed_bills');
-      } catch (_) {}
+      const isDateRangeRestore = Boolean(
+        uploadedFileContent.isDateRangeBackup ||
+        uploadedFileContent.backupType === 'date_range' ||
+        uploadedFileContent.dateRange ||
+        (uploadedFileContent.data as any)?._isDateRangeBackup
+      );
+      if (!isDateRangeRestore) {
+        // Clear deleted entity tombstones BEFORE merging and restoring full backups
+        resetGlobalDeletedIds();
+        try {
+          localStorage.setItem('polycables_last_restore_time', String(Date.now()));
+          localStorage.removeItem('polycables_global_deleted_ids');
+          localStorage.removeItem('polycables_deleted_entity_ids');
+          localStorage.removeItem('polycables_deleted_item_ids');
+          localStorage.removeItem('polycables_deleted_salespersons');
+          localStorage.removeItem('polycables_trashed_users');
+          localStorage.removeItem('polycables_trashed_bills');
+        } catch (_) {}
+      } else {
+        try {
+          localStorage.setItem('polycables_last_restore_time', String(Date.now()));
+        } catch (_) {}
+      }
 
       const resolvedPkg = mergeWithResolution(uploadedFileContent, restoreConflictStrategy);
+      const rawSkippedDupParties: SkippedDuplicatePartyInfo[] = Array.isArray((resolvedPkg.data as any)?._skippedDuplicateParties)
+        ? (resolvedPkg.data as any)._skippedDuplicateParties
+        : [];
+      if (resolvedPkg.data && '_skippedDuplicateParties' in (resolvedPkg.data as any)) {
+        delete (resolvedPkg.data as any)._skippedDuplicateParties;
+      }
+
       if (Array.isArray(resolvedPkg?.data?.items) && resolvedPkg.data.items.length > 0) {
         resolvedPkg.data.items = syncSpecialItemRatesWithBaseItems(resolvedPkg.data.items);
       }
@@ -3308,6 +3795,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         window.dispatchEvent(new CustomEvent('polycables_backup_restored', { detail: restoredDataSnapshot }));
       }, 30);
 
+      const skippedPartySummaries = rawSkippedDupParties.map((d) => ({
+        name: d.incoming.name,
+        marketingPerson: d.marketingPersonLabel,
+        matchType: d.matchType
+      }));
+
       const summaryInfo = {
         itemCount: resolvedPkg.data?.items?.length || 0,
         partyCount: resolvedPkg.data?.parties?.length || 0,
@@ -3317,7 +3810,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         expenseCount: resolvedPkg.data?.expenses?.length || 0,
         newStoredCount: restoreConflictDiff?.totalNew || 0,
         existingResolvedCount: restoreConflictDiff?.totalConflicts || 0,
-        backupDate: uploadedFileContent.backupDate
+        backupDate: uploadedFileContent.backupDate,
+        skippedDuplicateParties: skippedPartySummaries
       };
 
       setRestoreSuccessSummary(summaryInfo);
@@ -3327,7 +3821,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setUploadedFileName('');
       if (fileInputRef.current) fileInputRef.current.value = '';
 
-      showToast('All System Data restored and synchronized successfully!', 'success');
+      showToast(
+        skippedPartySummaries.length > 0
+          ? `System Data restored! Skipped ${skippedPartySummaries.length} duplicate party entry(ies) matching Party Name + Marketing Person.`
+          : 'All System Data restored and synchronized successfully!',
+        'success'
+      );
     } catch (err: any) {
       showToast('Restore Error: ' + (err?.message || err), 'error');
     }
@@ -3548,6 +4047,233 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* LOCAL SERVER CONFIGURATION & CLOUD FALLBACK CARD */}
+          <div className="cyber-glass-subcard border border-cyan-500/25 hover:border-cyan-400/50 rounded-2xl p-5 shadow-md transition-all space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3.5 border-b border-cyan-500/20">
+              <div className="flex items-start space-x-3.5">
+                <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border ${
+                  localServerStatus.status === 'online'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                    : localServerStatus.status === 'offline'
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-400/35'
+                    : 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30'
+                }`}>
+                  {localServerStatus.status === 'online' ? (
+                    <Wifi className="w-5 h-5" />
+                  ) : localServerStatus.status === 'offline' ? (
+                    <WifiOff className="w-5 h-5" />
+                  ) : (
+                    <Server className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-extrabold text-white tracking-tight">
+                      Local Server Configuration
+                    </h3>
+                    {localServerStatus.status === 'online' ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/35">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 shadow-[0_0_6px_#34d399]" />
+                        Online {localServerStatus.latencyMs ? `• ${localServerStatus.latencyMs}ms` : ''}
+                      </span>
+                    ) : localServerStatus.status === 'offline' ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-500/20 text-rose-300 border border-rose-400/35">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 mr-1.5" />
+                        Offline (Cloud Fallback Active)
+                      </span>
+                    ) : localServerStatus.status === 'checking' ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/35">
+                        <RefreshCw className="w-2.5 h-2.5 mr-1 animate-spin" />
+                        Checking...
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#081b28] text-slate-300 border border-cyan-500/25">
+                        Not Configured (Cloud Primary)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Route reads &amp; writes to your office Local Server PC first. If it is turned off or unreachable within 2.5 seconds, requests automatically fall back to the Cloud database.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <Link2 className="w-4 h-4 text-cyan-400/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={localServerUrlInput}
+                  onChange={(e) => {
+                    setLocalServerUrlInput(e.target.value);
+                    if (localServerInputError) setLocalServerInputError(null);
+                  }}
+                  placeholder="http://192.168.1.100:3000"
+                  className="w-full cyber-glass-input pl-9 pr-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSaveLocalServerUrl}
+                  disabled={isTestingLocalServer}
+                  className="px-3.5 py-2 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 rounded-xl text-xs font-black flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                >
+                  {isTestingLocalServer ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>Save &amp; Connect</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTestLocalServerConnection}
+                  disabled={isTestingLocalServer}
+                  className="px-3 py-2 bg-[#081b28] hover:bg-[#0e2a3d] disabled:opacity-60 text-cyan-200 border border-cyan-500/30 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Test</span>
+                </button>
+                {localServerStatus.configuredUrl && (
+                  <button
+                    type="button"
+                    onClick={handleClearLocalServerUrl}
+                    className="px-3 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/30 rounded-xl text-xs font-bold flex items-center space-x-1 cursor-pointer"
+                    title="Disconnect Local Server and use Cloud directly"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {localServerInputError && (
+              <div className="p-2.5 bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs rounded-xl flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{localServerInputError}</span>
+              </div>
+            )}
+
+            {localServerStatus.configuredUrl && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#061520]/80 border border-cyan-500/20 rounded-xl px-3.5 py-2 text-slate-300">
+                <div>
+                  <span className="text-slate-400">Active Endpoint: </span>
+                  <span className="font-mono font-bold text-cyan-200">{localServerStatus.configuredUrl}</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  {localServerStatus.lastError && localServerStatus.status === 'offline' && (
+                    <span className="text-rose-300">{localServerStatus.lastError}</span>
+                  )}
+                  {localServerStatus.lastCheckedAt && (
+                    <span className="text-slate-400 font-mono">
+                      Last check: {new Date(localServerStatus.lastCheckedAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* DATE-RANGE LOCAL BACKUP & CLOUD PURGE CARD */}
+          <div className="cyber-glass-subcard border border-amber-400/30 hover:border-amber-400/50 rounded-2xl p-5 shadow-md transition-all space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3.5 border-b border-cyan-500/20">
+              <div className="flex items-start space-x-3.5">
+                <div className="w-11 h-11 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0 border border-amber-400/35">
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-extrabold text-white tracking-tight">
+                      Date-Range Local Backup &amp; Cloud Purge
+                    </h3>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/35">
+                      Save Cloud Storage
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Archive transactional records within a date range into a local JSON file first, then remove those archived records from the Cloud database. Master Items, Customers, Users, and Settings are preserved.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-bold text-cyan-200 uppercase tracking-wider mb-1.5">
+                  Start Date
+                </label>
+                <input
+                  type="date"
+                  value={purgeStartDate}
+                  onChange={(e) => setPurgeStartDate(e.target.value)}
+                  className="w-full cyber-glass-input px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-cyan-200 uppercase tracking-wider mb-1.5">
+                  End Date
+                </label>
+                <input
+                  type="date"
+                  value={purgeEndDate}
+                  onChange={(e) => setPurgeEndDate(e.target.value)}
+                  className="w-full cyber-glass-input px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div>
+                <button
+                  type="button"
+                  disabled={!dateRangePreview.ready || dateRangePreview.totalCount === 0 || isPurgingDateRange}
+                  onClick={() => setShowConfirmDateRangePurgeModal(true)}
+                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-black flex items-center justify-center space-x-2 transition-all ${
+                    dateRangePreview.ready && dateRangePreview.totalCount > 0 && !isPurgingDateRange
+                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-md cursor-pointer'
+                      : 'bg-[#081b28] text-slate-500 border border-cyan-500/20 cursor-not-allowed'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Backup Date Range Locally &amp; Remove from Cloud</span>
+                </button>
+              </div>
+            </div>
+
+            {dateRangePreview.invalidOrder && (
+              <div className="p-2.5 bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs rounded-xl flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>Start Date cannot be later than End Date.</span>
+              </div>
+            )}
+
+            {dateRangePreview.ready && (
+              <div className="bg-[#061520]/80 border border-cyan-500/25 rounded-xl p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-1.5">
+                  <span className="font-extrabold text-[11px] uppercase tracking-wider text-cyan-200">
+                    Matching Records ({purgeStartDate} to {purgeEndDate}):
+                  </span>
+                  <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                    dateRangePreview.totalCount > 0
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-400/35'
+                      : 'bg-[#081b28] text-slate-400 border-cyan-500/20'
+                  }`}>
+                    {dateRangePreview.totalCount} Total Records Found
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 text-[11px] font-mono text-slate-300">
+                  <div>• Invoices: <strong className="text-white">{dateRangePreview.storedBills.length}</strong></div>
+                  <div>• Collections: <strong className="text-white">{dateRangePreview.collections.length}</strong></div>
+                  <div>• Expenses: <strong className="text-white">{dateRangePreview.expenses.length}</strong></div>
+                  <div>• Deposits: <strong className="text-white">{dateRangePreview.bankDeposits.length}</strong></div>
+                  <div>• Challans: <strong className="text-white">{dateRangePreview.deliveryChallans.length}</strong></div>
+                  <div>• Returns: <strong className="text-white">{dateRangePreview.stockReturns.length}</strong></div>
+                  <div>• Factory In: <strong className="text-white">{dateRangePreview.factoryImports.length}</strong></div>
+                  <div>• Colour Ex: <strong className="text-white">{dateRangePreview.colorExchanges.length}</strong></div>
+                  <div>• Conveyances: <strong className="text-white">{dateRangePreview.conveyances.length}</strong></div>
+                  <div>• Requisitions: <strong className="text-white">{dateRangePreview.requisitions.length}</strong></div>
+                  <div>• Cash/Closings: <strong className="text-white">{dateRangePreview.closings.length}</strong></div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -3806,14 +4532,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {uploadedFileContent && uploadedStats && (
                     <div className="space-y-3 text-slate-200">
                       <div className="p-3 bg-cyan-500/10 text-slate-200 border border-cyan-400/30 rounded-xl text-xs space-y-2">
-                        <div className="flex items-center justify-between border-b pb-1.5 border-cyan-500/25">
-                          <span className="font-extrabold text-cyan-200 flex items-center space-x-1.5">
-                            <FileJson className="w-4 h-4 text-cyan-400" />
+                        <div className="flex items-center justify-between border-b pb-1.5 border-cyan-500/25 gap-2">
+                          <span className="font-extrabold text-cyan-200 flex items-center space-x-1.5 min-w-0">
+                            <FileJson className="w-4 h-4 text-cyan-400 shrink-0" />
                             <span className="truncate">Backup Package: {uploadedFileName}</span>
                           </span>
-                          <span className="text-[10px] font-bold text-cyan-200 bg-cyan-500/20 border border-cyan-400/30 px-2 py-0.5 rounded-full shrink-0">
-                            Ready to Restore
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {uploadedFileContent.isDateRangeBackup && (
+                              <span className="text-[10px] font-bold text-amber-200 bg-amber-500/20 border border-amber-400/35 px-2 py-0.5 rounded-full">
+                                Date-Range Archive{uploadedFileContent.dateRange ? ` (${uploadedFileContent.dateRange.startDate} → ${uploadedFileContent.dateRange.endDate})` : ''}
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold text-cyan-200 bg-cyan-500/20 border border-cyan-400/30 px-2 py-0.5 rounded-full">
+                              Ready to Restore
+                            </span>
+                          </div>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-[11px] font-mono bg-[#061520] text-slate-300 p-2.5 rounded-lg border border-cyan-500/20">
                           <div>• Invoices: <strong className="text-white">{uploadedStats.invCount}</strong></div>
@@ -5629,7 +6362,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <AlertTriangle className="w-6 h-6 text-amber-300" />
               </div>
               <div>
-                <h3 className="text-base font-extrabold text-white">Restore System Data</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-extrabold text-white">Restore System Data</h3>
+                  {uploadedFileContent?.isDateRangeBackup && (
+                    <span className="text-[10px] font-extrabold bg-amber-500/20 text-amber-200 border border-amber-400/35 px-2 py-0.5 rounded-full">
+                      Date-Range Archive • Safe Merge
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-300">File: <span className="font-mono font-bold text-cyan-300">{uploadedFileName}</span></p>
               </div>
             </div>
@@ -6077,6 +6817,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
+            {restoreSuccessSummary.skippedDuplicateParties && restoreSuccessSummary.skippedDuplicateParties.length > 0 && (
+              <div className="p-3.5 bg-amber-500/15 rounded-xl border border-amber-400/35 space-y-2 text-xs">
+                <div className="flex items-center space-x-2 font-extrabold text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Skipped {restoreSuccessSummary.skippedDuplicateParties.length} Duplicate Party{' '}
+                    {restoreSuccessSummary.skippedDuplicateParties.length === 1 ? 'Entry' : 'Entries'} (Party Name + Marketing Person Match)
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {restoreSuccessSummary.skippedDuplicateParties.slice(0, 12).map((sp, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#061520]/90 border border-amber-400/35 text-[11px] text-amber-100"
+                    >
+                      <strong className="text-white">{sp.name}</strong>
+                      <span className="text-amber-300">• {sp.marketingPerson}</span>
+                    </span>
+                  ))}
+                  {restoreSuccessSummary.skippedDuplicateParties.length > 12 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-500/20 text-[11px] font-bold text-amber-200">
+                      +{restoreSuccessSummary.skippedDuplicateParties.length - 12} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end pt-2">
               <button
                 type="button"
@@ -6084,6 +6852,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full sm:w-auto px-6 py-2.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs rounded-xl shadow-md cursor-pointer transition-colors"
               >
                 Done / Continue to System
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRM DATE-RANGE BACKUP & CLOUD PURGE MODAL */}
+      {showConfirmDateRangePurgeModal && (
+        <div className="fixed inset-0 bg-[#030d14]/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-[#091e2c]/95 backdrop-blur-2xl text-white rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-amber-400/40 max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center space-x-3 text-amber-300">
+              <div className="p-3 bg-amber-500/20 border border-amber-400/35 rounded-full">
+                <AlertTriangle className="w-6 h-6 text-amber-300" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-white">Confirm Date-Range Archive &amp; Cloud Purge</h3>
+                <p className="text-xs text-slate-300 font-mono">
+                  Range: {purgeStartDate} to {purgeEndDate}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-amber-500/15 border border-amber-400/35 rounded-xl space-y-2 text-xs text-amber-100">
+              <p className="font-bold text-amber-200">
+                This action will export {dateRangePreview.totalCount} records to your computer first, verify the downloaded JSON file, and then permanently remove those archived records from the Cloud database and active register.
+              </p>
+              <p className="text-[11px] text-slate-200">
+                Master Items, Customers, Sales Representatives, Banks, and Settings are never deleted. You can re-import the downloaded archive file anytime using Restore System Backup without duplicating existing records.
+              </p>
+            </div>
+
+            <div className="bg-[#061520] border border-cyan-500/20 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono text-slate-300">
+              <div>• Invoices: <strong className="text-white">{dateRangePreview.storedBills.length}</strong></div>
+              <div>• Collections: <strong className="text-white">{dateRangePreview.collections.length}</strong></div>
+              <div>• Expenses: <strong className="text-white">{dateRangePreview.expenses.length}</strong></div>
+              <div>• Deposits: <strong className="text-white">{dateRangePreview.bankDeposits.length}</strong></div>
+              <div>• Challans: <strong className="text-white">{dateRangePreview.deliveryChallans.length}</strong></div>
+              <div>• Returns: <strong className="text-white">{dateRangePreview.stockReturns.length}</strong></div>
+              <div>• Factory In: <strong className="text-white">{dateRangePreview.factoryImports.length}</strong></div>
+              <div>• Conveyances: <strong className="text-white">{dateRangePreview.conveyances.length}</strong></div>
+              <div>• Requisitions: <strong className="text-white">{dateRangePreview.requisitions.length}</strong></div>
+            </div>
+
+            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-cyan-500/20">
+              <button
+                type="button"
+                disabled={isPurgingDateRange}
+                onClick={() => setShowConfirmDateRangePurgeModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-200 bg-[#081b28] hover:bg-[#0e2a3d] border border-cyan-500/25 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isPurgingDateRange}
+                onClick={handleBackupAndPurgeDateRange}
+                className="px-4 py-2 rounded-xl text-xs font-black text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-md cursor-pointer flex items-center space-x-1.5 disabled:opacity-60"
+              >
+                {isPurgingDateRange ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Downloading &amp; Purging...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Backup &amp; Purge from Cloud</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

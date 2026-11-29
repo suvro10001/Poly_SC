@@ -22,7 +22,7 @@ import {
 } from '../utils/branchAccess';
 import { Printer, Search, Calendar, Building2, Users, Landmark, Wallet, DollarSign, BarChart3, Filter, FileSpreadsheet, Download, RefreshCw, ChevronDown, ChevronRight, ChevronLeft, ArrowLeft, X, Package, ArrowUpRight, TrendingUp, Coins, Receipt, Building, PieChart, Award, Plus, Trash2, Eye, Truck, Lock, CheckCircle2, ShieldCheck, Sparkles, Check, UserCheck, RotateCcw, Clock, Layers, Edit3 } from 'lucide-react';
 import { formatDateDDMMYY, parseDateToISO, getLastDateOfYearFromDate } from '../utils/dateUtils';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { YearlyClosingModal } from './YearlyClosingModal';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
@@ -2309,7 +2309,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
           !searchTerm ||
           matchesFlexibleSearch(party.name, searchTerm) ||
           matchesFlexibleSearch(ch.challanNo || '', searchTerm) ||
-          (ch.lines || []).some((l) => matchesFlexibleSearch(`${l.itemName || ''} ${l.sizeSpec || ''}`, searchTerm, `${l.itemCode || ''}`));
+          (ch.lines || []).some((l) => matchesItemSearch(l, searchTerm));
         return matchParty && matchDate && matchSearch;
       });
 
@@ -2456,7 +2456,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
 
       const hasMatchingItemBill = (storedBills || []).some(
         (b) => (b.header?.partyName || '').trim().toLowerCase() === i.party.name.trim().toLowerCase() &&
-          (b.lines || []).some((l) => matchesFlexibleSearch(`${(l as any).itemDescription || l.itemName || ''} ${(l as any).sizeSpec || ''}`, q, `${l.itemCode || ''}`))
+          (b.lines || []).some((l) => matchesItemSearch(l, q))
       );
 
       const hasMatchingTx = i.transactions.some((tx) =>
@@ -3273,7 +3273,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                     const q = itemSearchTerm.toLowerCase().trim();
                     const filteredItems = displayItemList.filter(i => {
                       if (!q) return true;
-                      return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, q, `${i.category || ''} ${i.code || ''}`);
+                      return matchesItemSearch(i, q);
                     });
 
                     if (filteredItems.length === 0) {

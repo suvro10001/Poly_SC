@@ -41,7 +41,7 @@ import { formatDateDDMMYY } from '../utils/dateUtils';
 import { getBranchAddressDetails } from '../utils/branchAccess';
 import { PolyCablesLogo } from './PolyCablesLogo';
 import { formatChallanLineColors, formatDisplayUnit } from '../utils/stockHelper';
-import { matchesFlexibleSearch } from '../utils/searchHelper';
+import { matchesItemSearch } from '../utils/searchHelper';
 import * as XLSX from 'xlsx';
 
 export const isRequisitionFullyDelivered = (req: Requisition): boolean => {
@@ -226,7 +226,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
       const site = (req.deliverySite || '').toLowerCase();
       const mkt = (req.marketingPersonName || req.createdByName || '').toLowerCase();
       const hasLine = (req.lines || []).some((l) =>
-        matchesFlexibleSearch(`${l.itemName || ''} ${l.description || ''}`, searchQuery, `${l.itemCode || ''}`)
+        matchesItemSearch(l, searchQuery)
       );
 
       return (
@@ -887,8 +887,8 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
       {/* Delivery Challan Print Preview Modal (Exact 7.2x10 pad layout, No Ind. Ltd., Colour field shown) */}
       {previewingChallan && (
-        <div className="fixed inset-0 bg-[#030d14]/85 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-          <div className="bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-cyan-400/35 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden text-white">
+        <div className="print-preview-modal-backdrop fixed inset-0 bg-[#030d14]/85 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
+          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-cyan-400/35 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden text-white">
             {/* Toolbar */}
             <div className="cyber-glass-header px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 no-print">
               <div className="flex items-center space-x-2">
@@ -936,14 +936,12 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
             {/* Document Body */}
             <div className="print-preview-canvas-container overflow-auto p-3 sm:p-4 flex justify-start sm:justify-center bg-[#041018]/80">
               <div
-                className="bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans origin-top overflow-hidden"
+                className="print-paper-sheet bill-paper-dimensions challan-print-sheet bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans origin-top overflow-hidden print:border-none print:shadow-none print:min-h-0 print:max-h-[9.85in]"
                 style={{
                   width: '7.2in',
                   maxWidth: '7.2in',
                   minHeight: '10in',
-                  maxHeight: '10in',
-                  height: '10in',
-                  padding: '0 0.5in 0.5in 0.5in',
+                  padding: '0 0.35in 0.25in 0.35in',
                   boxSizing: 'border-box'
                 }}
               >
@@ -970,7 +968,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
                       {/* Delivery Challan Badge */}
                       <div className="pt-1.5 pb-0">
-                        <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
+                        <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
                           DELIVERY CHALLAN
                         </span>
                       </div>
@@ -1113,7 +1111,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
                     {/* Signatures: min 5 lines normally, 3 lines when many items */}
                     <div
-                      className={`${
+                      className={`bill-clearance-spacer ${
                         (previewingChallan.lines?.length || 0) >= 10
                           ? 'min-h-[42px] h-[42px]'
                           : 'min-h-[75px] h-[75px]'

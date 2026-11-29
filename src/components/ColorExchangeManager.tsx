@@ -30,7 +30,7 @@ import {
 import { formatDateDDMMYY } from '../utils/dateUtils';
 import { isColorApplicableCable, getAllCategories } from '../utils/categoryHelper';
 import { calculateItemColorStockLedger, isBobinItem } from '../utils/stockHelper';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 
 /**
  * Strips special length, coil tags, and bobin labels to extract the core cable signature.
@@ -452,9 +452,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
   const getGroupedFilteredItems = (query: string) => {
     const matched = !query.trim()
       ? items
-      : items.filter((i) =>
-          matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, query, `${i.code || ''}`)
-        );
+      : items.filter((i) => matchesItemSearch(i, query));
     return groupItemsByCategoryOrder(matched, categoryOrder);
   };
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BillHeader, BillLineItem } from '../types';
 import { formatDateDDMMYY } from '../utils/dateUtils';
+import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import { PolyCablesEmblem, PolyCablesLogo } from './PolyCablesLogo';
 
 export interface SlipPadDocumentProps {
@@ -242,6 +243,10 @@ export const SlipPadDocument: React.FC<SlipPadDocumentProps> = ({
   const computedSubtotal = subtotal || printableLines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
   const computedDiscount = discountAmount || (discountPercent > 0 ? Math.round((computedSubtotal * discountPercent) / 100) : 0);
   const computedGrandTotal = grandTotal || (computedSubtotal - computedDiscount);
+  const { partyName: cleanPartyName, address: cleanAddress } = sanitizeBillPartyAndAddress(
+    header.partyName,
+    header.address
+  );
 
   // 5.5" x 8.5" Slip Pad Document (Exact replica of Slip Pad memo)
   return (
@@ -375,7 +380,7 @@ export const SlipPadDocument: React.FC<SlipPadDocumentProps> = ({
                 className="inline-flex items-center flex-1 pl-1 font-bold text-slate-950 truncate"
                 style={{ fontSize: `${effPartyNameFontSize * fontMultiplier}px` }}
               >
-                {header.partyName || ''}
+                {cleanPartyName}
               </span>
             </div>
             <div 
@@ -404,7 +409,7 @@ export const SlipPadDocument: React.FC<SlipPadDocumentProps> = ({
               className="inline-flex items-center flex-1 pl-1 font-bold text-slate-950 truncate"
               style={{ fontSize: `${effAddressFontSize * fontMultiplier}px` }}
             >
-              {header.address || ''}
+              {cleanAddress}
             </span>
           </div>
         </div>

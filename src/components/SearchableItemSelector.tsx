@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, ChevronDown, Check, XCircle } from 'lucide-react';
-import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 
 export interface SelectableCatalogOption {
@@ -60,11 +60,7 @@ export const SearchableItemSelector: React.FC<SearchableItemSelectorProps> = ({
 
   const filteredOptions = useMemo(() => {
     const q = query.trim();
-    const matched = !q
-      ? options
-      : options.filter((o) =>
-          matchesFlexibleSearch(`${o.name || ''} ${o.code || ''} ${o.category || ''}`, q)
-        );
+    const matched = !q ? options : options.filter((o) => matchesItemSearch(o, q));
     return groupItemsByCategoryOrder(matched, categoryOrder).orderedItems.slice(0, 120);
   }, [options, query, categoryOrder]);
 
