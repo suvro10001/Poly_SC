@@ -335,7 +335,8 @@ export const sanitizeSalespersonsList = (list: Salesperson[]): Salesperson[] => 
 export const BYPASS_LOGIN_FOR_DEV = false;
 
 export const DEV_ADMIN_USER: AuthUser = {
-  username: 'suvroadmin',
+  username: 'superadmin@polycables.com',
+  email: 'superadmin@polycables.com',
   name: 'Super Admin',
   role: 'admin',
   isSuperAdmin: true
@@ -581,7 +582,13 @@ export default function App() {
       }
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed && (parsed.username?.toLowerCase() === 'suvroadmin' || parsed.isSuperAdmin)) {
+        if (
+          parsed &&
+          (parsed.username?.toLowerCase() === 'superadmin@polycables.com' ||
+            parsed.username?.toLowerCase() === 'superadmin' ||
+            parsed.username?.toLowerCase() === 'suvroadmin' ||
+            parsed.isSuperAdmin)
+        ) {
           parsed.name = 'Super Admin';
           parsed.userRole = 'Super Admin';
         }
@@ -1319,6 +1326,15 @@ export default function App() {
   };
 
   const handleLogout = useCallback(() => {
+    void fetch('/api/firestore-usage/session/close', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true
+    }).then((response) => {
+      if (!response.ok) console.error(`Unable to close Firestore metrics session (${response.status}).`);
+    }).catch((error: unknown) => {
+      console.error('Unable to close Firestore metrics session.', error);
+    });
     try {
       localStorage.removeItem('app_current_user');
       localStorage.removeItem('polycables_last_activity');
@@ -1631,7 +1647,12 @@ export default function App() {
   useEffect(() => {
     if (!currentUser || BYPASS_LOGIN_FOR_DEV) return;
     const curUsername = (currentUser.username || '').toLowerCase().trim();
-    if (curUsername === 'suvroadmin' || (currentUser.isSuperAdmin && !currentUser.salespersonCode)) return; // root master super admin
+    if (
+      curUsername === 'superadmin@polycables.com' ||
+      curUsername === 'superadmin' ||
+      curUsername === 'suvroadmin' ||
+      (currentUser.isSuperAdmin && !currentUser.salespersonCode)
+    ) return; // root master super admin
 
     const curCode = (currentUser.salespersonCode || '').toLowerCase().trim();
     const curId = ((currentUser as any).id || '').toLowerCase().trim();
@@ -5134,6 +5155,10 @@ export default function App() {
           window.dispatchEvent(new CustomEvent('polycables_targets_updated', { detail: { salesCenterTargets: data.salesCenterTargets } }));
         }
       } catch {}
+    }
+
+    if (typeof data.adminPassword === 'string' && data.adminPassword.trim()) {
+      safeSetStorageItem('app_admin_password', data.adminPassword.trim());
     }
 
     isRemoteSyncDone.current = true;

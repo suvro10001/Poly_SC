@@ -156,7 +156,7 @@ export const PolyPadChallanReadOnlyView: React.FC<PolyPadChallanReadOnlyViewProp
 
               {/* Delivery Challan Badge */}
               <div className="pt-1 pb-0.5">
-                <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
+                <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                   DELIVERY CHALLAN
                 </span>
               </div>

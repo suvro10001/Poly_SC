@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
 import { parseDateToISO, formatDateDDMMYY } from '../utils/dateUtils';
+import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { sortItemsCategorySerialWise, matchesItemSearch, getCategorySerialRank } from '../utils/searchHelper';
 import { getAllCategories, isColorApplicableCable } from '../utils/categoryHelper';
 import {
@@ -1046,6 +1047,10 @@ export const AISalesForecastModal: React.FC<AISalesForecastModalProps> = ({
   const handlePrint = () => {
     setShowPrintPreviewModal(true);
   };
+  useAutoPrintOnOpen(
+    showPrintPreviewModal,
+    () => window.print()
+  );
 
   if (!isOpen) return null;
 

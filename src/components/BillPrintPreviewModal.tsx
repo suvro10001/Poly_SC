@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Printer, Sliders, X } from 'lucide-react';
 import { BillHeader, BillLineItem, BranchLocation, CompanyDetails } from '../types';
 import { formatDateDDMMYY } from '../utils/dateUtils';
@@ -12,6 +12,7 @@ import { PrinterAutoConfigModal } from './PrinterAutoConfigModal';
 import { triggerAutoConfiguredPrint } from '../utils/printerAutoConfig';
 import { stripBranchPrefixForPrint, DEFAULT_HEAD_OFFICE_BRANCH, findHeadOfficeBranch } from '../utils/salesCenterHelper';
 import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
+import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 
 export interface BillPrintPreviewModalProps {
   isOpen: boolean;
@@ -19,6 +20,8 @@ export interface BillPrintPreviewModalProps {
   company?: CompanyDetails;
   branches?: BranchLocation[];
   initialDocumentType?: 'bill' | 'challan';
+  autoPrintOnOpen?: boolean;
+  initialPadHeaderMode?: 'plain' | 'hide_logo' | 'hide_all';
   bill: {
     id?: string;
     header: BillHeader;
@@ -41,6 +44,8 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
   company: propCompany,
   branches: propBranches,
   initialDocumentType = 'bill',
+  autoPrintOnOpen = false,
+  initialPadHeaderMode = 'plain',
   bill
 }) => {
   if (!isOpen || !bill) return null;
@@ -54,7 +59,9 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
     partyName: cleanPartyName,
     address: cleanAddress
   };
-  const lines = bill.lines || [];
+  const lines = (bill.lines || []).filter((line) =>
+    Boolean((line.itemDescription || line.itemName || '').trim()) || (Number(line.coilQty) || 0) > 0
+  );
   const company = bill.company || propCompany || {
     name: 'POLY CABLES',
     address: 'Holding No. 392, Shop No. 3, Sanjoy Smrity Market, Raypara, Madhupur, Tangail.',
@@ -152,6 +159,8 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
   const [docType, setDocType] = useState<'bill' | 'challan'>(() => {
     return bill?.documentType || initialDocumentType || 'bill';
   });
+  const printDialogOpenRef = useRef(false);
+  const ignoreEscapeUntilRef = useRef(0);
 
   useEffect(() => {
     if (bill?.documentType) {
@@ -184,7 +193,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
     }
   });
 
-  const [padHeaderMode, setPadHeaderMode] = useState<'plain' | 'hide_logo' | 'hide_all'>('plain');
+  const [padHeaderMode, setPadHeaderMode] = useState<'plain' | 'hide_logo' | 'hide_all'>(initialPadHeaderMode);
   const [previewZoom, setPreviewZoom] = useState<'80%' | '100%' | '115%'>('100%');
   const [showSlipPadSettingsInPreview, setShowSlipPadSettingsInPreview] = useState(false);
   const [showPrinterAutoConfigModal, setShowPrinterAutoConfigModal] = useState(false);
@@ -369,11 +378,21 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
     }
   };
 
+  useAutoPrintOnOpen(isOpen, handlePrint, autoPrintOnOpen);
+
   // Keyboard shortcut listener
   useEffect(() => {
+    const handleBeforePrint = () => {
+      printDialogOpenRef.current = true;
+    };
+    const handleAfterPrint = () => {
+      printDialogOpenRef.current = false;
+      ignoreEscapeUntilRef.current = Date.now() + 1000;
+    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isOpen) return;
       if (e.key === 'Escape') {
+        if (printDialogOpenRef.current || Date.now() < ignoreEscapeUntilRef.current) return;
         e.preventDefault();
         onClose();
       } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -389,8 +408,14 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
         setShowPrinterAutoConfigModal(true);
       }
     };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, printPaperFormat, slipPadFontScale, docType]);
 
   return (
@@ -917,7 +942,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
                 {/* Paper Content Wrapper */}
                 <div className="relative flex flex-col justify-between h-full overflow-hidden">
                   <div className="relative z-10 space-y-1.5">
-                    {/* Header Banner: Top 1.5" strictly reserved for company logo */}
+                    {/* Keep only 0.5" for the company logo so the document starts higher on paper. */}
                     <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
                       <div
                         style={{ height: '1.5in', minHeight: '1.5in' }}
@@ -928,7 +953,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
                         <PolyCablesLogo size="xl" showSubtitle={false} subtitleText="" />
                       </div>
 
-                      {/* Address, Title & Invoice Metadata start immediately after the 1.5" mark */}
+                      {/* Address, title, and invoice metadata follow the compact logo area. */}
                       {branchAddress.line1 ? (
                         <div className={`space-y-0.5 pt-0 mt-0 pb-0 mb-0 print:pb-0 print:mb-0 ${padHeaderMode === 'hide_all' ? 'hide-on-preprinted-pad invisible opacity-0' : ''}`}>
                           <p style={{ fontSize: '14px' }} className="font-extrabold text-[14px] leading-tight text-black print:text-[14px] madhupur-address-line">
@@ -949,7 +974,7 @@ export const BillPrintPreviewModal: React.FC<BillPrintPreviewModalProps> = ({
 
                       {docType === 'challan' ? (
                         <div className="pt-1 pb-0.5 text-center">
-                          <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
+                          <span className="delivery-challan-badge challan-badge inline-block bg-slate-950 text-white border-2 border-slate-950 px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                             DELIVERY CHALLAN
                           </span>
                         </div>

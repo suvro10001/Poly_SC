@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { DeliveryChallan, CompanyDetails, Item, Party, Salesperson, ChallanLineItem, BranchLocation } from '../types';
 import { formatDateDDMMYY, parseDateToISO } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
-import { getBranchAddressDetails } from '../utils/branchAccess';
+import { getBranchAddressDetails, isMarketingOfficer } from '../utils/branchAccess';
 import { Printer, RotateCcw, Check, Plus, Trash2, Calendar, ChevronDown, Layers, FileSpreadsheet } from 'lucide-react';
 
 interface ChallanPadEditableViewProps {
@@ -394,7 +394,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
 
               {/* Delivery Challan Badge */}
               <div className="pt-1 pb-0.5">
-                <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
+                <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -705,7 +705,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                       className="w-full bg-transparent text-black font-semibold focus:outline-none no-print cursor-pointer"
                     >
                       <option value="">-- None --</option>
-                      {salespersons.map((s) => (
+                      {salespersons.filter(isMarketingOfficer).map((s) => (
                         <option key={s.id} value={s.code}>
                           {s.code} - {s.name}
                         </option>

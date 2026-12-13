@@ -47,6 +47,7 @@ import { ColorQuantityModal, ColorBreakdownData } from './ColorQuantityModal';
 import { isColorApplicableCable, getCategoryBadgeStyle, getAllCategories } from '../utils/categoryHelper';
 import { groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { triggerAutoConfiguredPrint, getSavedPrinterConfig } from '../utils/printerAutoConfig';
+import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { PolyCablesBanner } from './PolyCablesBanner';
 import { MnemonicLabel } from './MnemonicLabel';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
@@ -436,6 +437,8 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
   // Challan Print Preview Modal & Mode State (Plain Paper, Pad Hide Logo, Pad Hide All, Slip Pad)
   const [previewingChallan, setPreviewingChallan] = useState<DeliveryChallan | null>(null);
+  const printDialogOpenRef = useRef(false);
+  const ignorePrintEscapeUntilRef = useRef(0);
 
   const challanBranch = useMemo(() => {
     // 1. If currently previewing or selected challan, respect its exact branch (and return null if 'ALL' or unspecified)
@@ -715,9 +718,21 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
     rowIndex?: number;
   }>({});
 
+  useAutoPrintOnOpen(
+    Boolean(previewingChallan),
+    () => triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan')
+  );
+
   // Handle keyboard shortcuts when Print Preview Modal is active (Enter -> Print Now, Alt+A -> Auto-Config, Esc -> Close)
   useEffect(() => {
     if (!previewingChallan) return;
+    const handleBeforePrint = () => {
+      printDialogOpenRef.current = true;
+    };
+    const handleAfterPrint = () => {
+      printDialogOpenRef.current = false;
+      ignorePrintEscapeUntilRef.current = Date.now() + 1000;
+    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
@@ -726,12 +741,19 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
         e.preventDefault();
         triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan');
       } else if (e.key === 'Escape') {
+        if (printDialogOpenRef.current || Date.now() < ignorePrintEscapeUntilRef.current) return;
         e.preventDefault();
         setPreviewingChallan(null);
       }
     };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [previewingChallan, challanPadHeaderMode]);
 
   // Close quick print menu when clicking/touching outside or pressing Escape
@@ -1028,9 +1050,19 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
   // Party Selection Handler
   const handleSelectParty = (p: Party) => {
+    const partyBranch =
+      effectiveBranches.find(
+        (branch) =>
+          branch.id === selectedBranchId &&
+          partyMatchesBranch(p, branch.id, effectiveBranches, salespersons)
+      ) ||
+      effectiveBranches.find((branch) =>
+        partyMatchesBranch(p, branch.id, effectiveBranches, salespersons)
+      );
     setPartyName(p.name);
     setPartyAddress(p.address || '');
     setPartyPhone(p.phone || '');
+    if (partyBranch) setSelectedBranchId(partyBranch.id);
     if (p.salesmanCode) {
       setSalesmanCode(p.salesmanCode);
       const sp = salespersons.find((s) => s.code.toLowerCase() === p.salesmanCode?.toLowerCase());
@@ -1428,10 +1460,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
     if (autoPreviewForPrint) {
       setPreviewingChallan(newChallanRecord);
-      showToast(`Challan ${newChallanRecord.challanNo} saved! Opening print preview...`, 'success');
-      setTimeout(() => {
-        triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan');
-      }, 400);
+      showToast(`Challan ${newChallanRecord.challanNo} saved! Sending to printer...`, 'success');
     } else if (keepInCreateMode) {
       setActiveSubTab('create_challan');
       setTimeout(() => {
@@ -3264,7 +3293,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('plain');
                                         setPreviewingChallan(ch);
-                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3280,7 +3308,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('hide_logo');
                                         setPreviewingChallan(ch);
-                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3296,7 +3323,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('hide_all');
                                         setPreviewingChallan(ch);
-                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3452,7 +3478,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               ) : null}
 
               <div className="pt-1.5 pb-1">
-                <span className="inline-block bg-white text-black border-2 border-black text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs delivery-challan-badge">
+                <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -4960,7 +4986,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                 <p className="font-bold text-xs text-black">
                   {company.address} • Mob: {company.phone}
                 </p>
-                <div className="inline-block mt-1 px-3 py-0.5 bg-white text-black border-2 border-black font-black text-xs uppercase tracking-widest rounded print:bg-transparent print:text-black print:border-black delivery-challan-badge">
+                <div className="delivery-challan-badge challan-badge inline-block mt-1 px-3 py-0.5 bg-slate-950 text-white border-2 border-slate-950 font-black text-xs uppercase tracking-widest rounded">
                   DELIVERY CHALLAN
                 </div>
               </div>
@@ -5602,7 +5628,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                         {/* Delivery Challan Badge */}
                         <div className="pt-1 pb-0.5">
-                          <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase delivery-challan-badge">
+                          <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                             DELIVERY CHALLAN
                           </span>
                         </div>

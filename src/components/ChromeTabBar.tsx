@@ -237,7 +237,7 @@ export const ChromeTabBar: React.FC<ChromeTabBarProps> = ({
   const visibleTabs = tabs.filter((t) => t.viewTab !== 'report_dashboard');
 
   return (
-    <div className="bg-[#061621]/65 backdrop-blur-xl border-b border-white/[0.10] flex items-center px-3 pt-1.5 select-none min-h-[40px] no-print">
+    <div className="bg-[#061621]/65 backdrop-blur-xl border-b border-white/[0.10] flex items-center px-3 pt-1.5 select-none min-h-[40px] no-print cyber-glass-header">
       {/* Back Button: opens previous page where user was */}
       {onBack && (
         <button

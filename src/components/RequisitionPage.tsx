@@ -85,7 +85,10 @@ import {
   isAccountsAdmin,
   isAnyAdmin,
   filterBranchesForUser,
-  filterSalespersonsByBranch
+  filterSalespersonsByBranch,
+  partyMatchesBranch,
+  isMarketingOfficer,
+  isAdminMarketingLabel
 } from '../utils/branchAccess';
 import { jsPDF } from 'jspdf';
 import { EmailSenderModal } from './EmailSenderModal';
@@ -637,12 +640,15 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
     if (!currentUser) return 'Subrata';
     const sp = (salespersons || []).find(
       (s) =>
-        s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
-        s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
-        (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase()))
+        isMarketingOfficer(s) &&
+        (s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
+          s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
+          (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase())))
     );
-    return sp?.name || currentUser.name || currentUser.username || 'Subrata';
-  }, [currentUser, salespersons]);
+    if (sp?.name) return sp.name;
+    if (isSuperAdmin) return salespersons.find(isMarketingOfficer)?.name || 'Subrata';
+    return currentUser.name || currentUser.username || 'Subrata';
+  }, [currentUser, salespersons, isSuperAdmin]);
   const [categoryOrder, setCategoryOrder] = useState<string[]>(() => getAllCategories());
   useEffect(() => {
     const refreshCategories = () => setCategoryOrder(getAllCategories());
@@ -1527,6 +1533,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   // Marketing user directory names (default Subrata)
   const userDirectoryNames = useMemo(() => {
     const fromSp = salespersons
+      .filter(isMarketingOfficer)
       .map((s) => normalizeMarketingPersonName(s.name?.trim()))
       .filter((n): n is string => Boolean(n && n.length > 0));
     const unique = Array.from(new Set(fromSp));
@@ -1537,7 +1544,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   const allMarketingFilterNames = useMemo(() => {
     const set = new Set<string>();
     const addClean = (rawName?: string | null) => {
-      if (!rawName || !rawName.trim()) return;
+      if (!rawName || !rawName.trim() || isAdminMarketingLabel(rawName, salespersons)) return;
       const clean = normalizeMarketingPersonName(rawName.trim());
       if (clean) set.add(clean);
     };
@@ -2324,6 +2331,21 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
         !b.name.toLowerCase().includes('billing portal')
     );
   }, [branches]);
+
+  const requisitionPartyLoginScope = useMemo(
+    () => getUserLoginFilters(currentUser, salespersons, activeBranches),
+    [currentUser, salespersons, activeBranches]
+  );
+  const requisitionPartyScopeBranch =
+    requisitionPartyLoginScope.isRestricted &&
+    requisitionPartyLoginScope.branchId &&
+    !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchId.toLowerCase().trim())
+      ? requisitionPartyLoginScope.branchId
+      : requisitionPartyLoginScope.isRestricted &&
+          requisitionPartyLoginScope.branchName &&
+          !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchName.toLowerCase().trim())
+        ? requisitionPartyLoginScope.branchName
+        : null;
 
   const initialSalesCenter = useMemo(() => {
     const init = getUserLoginFilters(currentUser, salespersons, activeBranches);
@@ -4649,10 +4671,47 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Combined party list with sales centers
   const allPartiesWithSalesCenters = useMemo(() => {
-    const lowerPartyNames = new Set(parties.map((p) => p.name.trim().toLowerCase()));
-    const validSC = salesCenterParties.filter((sc) => !lowerPartyNames.has(sc.name.trim().toLowerCase()));
-    return [...salesCenterParties, ...parties.filter((p) => !salesCenterParties.some(sc => sc.name.trim().toLowerCase() === p.name.trim().toLowerCase()))];
-  }, [parties, salesCenterParties]);
+    const scopedParties = requisitionPartyScopeBranch
+      ? parties.filter((party) =>
+          partyMatchesBranch(
+            party,
+            requisitionPartyScopeBranch,
+            activeBranches,
+            salespersons
+          )
+        )
+      : parties;
+    const scopedSalesCenters = requisitionPartyScopeBranch
+      ? salesCenterParties.filter((party) =>
+          partyMatchesBranch(
+            party,
+            requisitionPartyScopeBranch,
+            activeBranches,
+            salespersons
+          )
+        )
+      : salesCenterParties;
+    return [
+      ...scopedSalesCenters.filter(
+        (center) =>
+          !scopedParties.some(
+            (party) => party.name.trim().toLowerCase() === center.name.trim().toLowerCase()
+          )
+      ),
+      ...scopedParties.filter(
+        (party) =>
+          !scopedSalesCenters.some(
+            (center) => center.name.trim().toLowerCase() === party.name.trim().toLowerCase()
+          )
+      )
+    ];
+  }, [
+    parties,
+    salesCenterParties,
+    requisitionPartyScopeBranch,
+    activeBranches,
+    salespersons
+  ]);
 
   // Filtered party list
   const filteredParties = useMemo(() => {
@@ -4766,7 +4825,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <PolyCablesLogo size="xl" showSubtitle={true} subtitleText="IND. LTD." />
               </div>
               <div className="flex justify-center">
-                <span className="bg-white text-slate-950 border-2 border-slate-950 text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm requisition-slip-badge">
+                <span className="bg-white text-slate-950 border-2 border-slate-950 text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm requisition-slip-badge requisition-entry-badge">
                   REQUISITION ENTRY SLIP
                 </span>
               </div>
@@ -8772,7 +8831,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 {company?.address && (
                   <p className="text-[11px] text-slate-600">{company.address}</p>
                 )}
-                <div className="inline-block mt-1.5 px-4 py-0.5 rounded bg-white text-slate-950 border-2 border-slate-950 font-black text-xs uppercase tracking-widest delivery-challan-badge">
+                <div className="delivery-challan-badge challan-badge inline-block mt-1.5 px-4 py-0.5 rounded bg-white text-slate-950 border-2 border-slate-950 font-black text-xs uppercase tracking-widest">
                   DELIVERY CHALLAN
                 </div>
               </div>

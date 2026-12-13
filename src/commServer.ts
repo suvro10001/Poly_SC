@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import type http from "http";
 import { WebSocketServer, WebSocket } from "ws";
+import { desc, eq, sql } from "drizzle-orm";
+import { getDb, isUndefinedTableError, schema } from "./db";
 
 export interface CommNotification {
   id: string;
@@ -84,6 +86,273 @@ let commState: CommPersistedState = {
 const connectedClients = new Map<WebSocket, ConnectedCommUser>();
 let wss: WebSocketServer | null = null;
 let persistTimer: NodeJS.Timeout | null = null;
+let commDbReady = false;
+
+function toValidDate(iso?: string): Date {
+  const d = iso ? new Date(iso) : new Date();
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
+async function persistNotificationToDb(notif: CommNotification): Promise<void> {
+  if (!commDbReady) return;
+  const db = getDb();
+  if (!db) return;
+  try {
+    await db
+      .insert(schema.commNotifications)
+      .values({
+        id: notif.id,
+        title: notif.title,
+        message: notif.message,
+        type: notif.type,
+        branchName: notif.branchName ?? null,
+        actorId: notif.actorId ?? null,
+        actorName: notif.actorName ?? null,
+        targetUserId: notif.targetUserId ?? null,
+        readBy: notif.readBy,
+        createdAt: toValidDate(notif.createdAt),
+      })
+      .onConflictDoNothing();
+  } catch (err) {
+    console.error("[CommServer] Failed persisting notification to PostgreSQL:", err);
+  }
+}
+
+async function persistMessageToDb(msg: CommMessage): Promise<void> {
+  if (!commDbReady) return;
+  const db = getDb();
+  if (!db) return;
+  try {
+    await db
+      .insert(schema.commMessages)
+      .values({
+        id: msg.id,
+        tempId: msg.tempId ?? null,
+        channelType: msg.channelType,
+        senderId: msg.senderId,
+        senderName: msg.senderName,
+        senderRole: msg.senderRole ?? null,
+        senderBranch: msg.senderBranch ?? null,
+        targetUserId: msg.targetUserId ?? null,
+        groupId: msg.groupId ?? null,
+        text: msg.text,
+        kind: msg.kind ?? "text",
+        createdAt: toValidDate(msg.createdAt),
+      })
+      .onConflictDoNothing();
+  } catch (err) {
+    console.error("[CommServer] Failed persisting message to PostgreSQL:", err);
+  }
+}
+
+async function persistGroupToDb(group: CommGroup): Promise<void> {
+  if (!commDbReady) return;
+  const db = getDb();
+  if (!db) return;
+  try {
+    await db
+      .insert(schema.commGroups)
+      .values({
+        id: group.id,
+        name: group.name,
+        description: group.description ?? null,
+        memberIds: group.memberIds,
+        isAllStaff: Boolean(group.isAllStaff),
+        createdById: group.createdById ?? null,
+        createdByName: group.createdByName ?? null,
+        createdAt: toValidDate(group.createdAt),
+      })
+      .onConflictDoUpdate({
+        target: schema.commGroups.id,
+        set: {
+          name: sql`excluded.name`,
+          description: sql`excluded.description`,
+          memberIds: sql`excluded.member_ids`,
+          isAllStaff: sql`excluded.is_all_staff`,
+        },
+      });
+  } catch (err) {
+    console.error("[CommServer] Failed persisting group to PostgreSQL:", err);
+  }
+}
+
+async function persistReadUpdatesToDb(updatedNotifications: CommNotification[]): Promise<void> {
+  if (!commDbReady || updatedNotifications.length === 0) return;
+  const db = getDb();
+  if (!db) return;
+  try {
+    await db.transaction(async (tx) => {
+      for (const notif of updatedNotifications) {
+        await tx
+          .update(schema.commNotifications)
+          .set({ readBy: notif.readBy })
+          .where(eq(schema.commNotifications.id, notif.id));
+      }
+    });
+  } catch (err) {
+    console.error("[CommServer] Failed updating notification read state in PostgreSQL:", err);
+  }
+}
+
+async function seedCommRowsToDb(state: CommPersistedState): Promise<{ groups: number; notifications: number; messages: number }> {
+  const db = getDb();
+  if (!db) {
+    throw new Error("DATABASE_URL is not configured.");
+  }
+
+  const seedGroups = ensureDefaultGroup(state.groups);
+  const seedNotifications = state.notifications.slice(0, 300);
+  const seedMessages = state.messages.slice(-1000);
+
+  await db.transaction(async (tx) => {
+    if (seedGroups.length > 0) {
+      await tx
+        .insert(schema.commGroups)
+        .values(
+          seedGroups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            description: g.description ?? null,
+            memberIds: Array.isArray(g.memberIds) ? g.memberIds : [],
+            isAllStaff: Boolean(g.isAllStaff),
+            createdById: g.createdById ?? null,
+            createdByName: g.createdByName ?? null,
+            createdAt: toValidDate(g.createdAt),
+          }))
+        )
+        .onConflictDoNothing();
+    }
+    if (seedNotifications.length > 0) {
+      await tx
+        .insert(schema.commNotifications)
+        .values(
+          seedNotifications.map((n) => ({
+            id: n.id,
+            title: n.title,
+            message: n.message,
+            type: n.type,
+            branchName: n.branchName ?? null,
+            actorId: n.actorId ?? null,
+            actorName: n.actorName ?? null,
+            targetUserId: n.targetUserId ?? null,
+            readBy: Array.isArray(n.readBy) ? n.readBy : [],
+            createdAt: toValidDate(n.createdAt),
+          }))
+        )
+        .onConflictDoNothing();
+    }
+    if (seedMessages.length > 0) {
+      await tx
+        .insert(schema.commMessages)
+        .values(
+          seedMessages.map((m) => ({
+            id: m.id,
+            tempId: m.tempId ?? null,
+            channelType: m.channelType,
+            senderId: m.senderId,
+            senderName: m.senderName,
+            senderRole: m.senderRole ?? null,
+            senderBranch: m.senderBranch ?? null,
+            targetUserId: m.targetUserId ?? null,
+            groupId: m.groupId ?? null,
+            text: m.text,
+            kind: m.kind ?? "text",
+            createdAt: toValidDate(m.createdAt),
+          }))
+        )
+        .onConflictDoNothing();
+    }
+  });
+
+  return {
+    groups: seedGroups.length,
+    notifications: seedNotifications.length,
+    messages: seedMessages.length,
+  };
+}
+
+export async function seedCommStateIntoDb(): Promise<{ groups: number; notifications: number; messages: number }> {
+  return seedCommRowsToDb(commState);
+}
+
+export async function hydrateCommStateFromDb(): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  try {
+    const [groupRows, notifRows, msgRows] = await Promise.all([
+      db.select().from(schema.commGroups),
+      db
+        .select()
+        .from(schema.commNotifications)
+        .orderBy(desc(schema.commNotifications.createdAt))
+        .limit(300),
+      db
+        .select()
+        .from(schema.commMessages)
+        .orderBy(desc(schema.commMessages.createdAt))
+        .limit(1000),
+    ]);
+
+    commDbReady = true;
+
+    if (groupRows.length > 0 || notifRows.length > 0 || msgRows.length > 0) {
+      commState = {
+        groups: ensureDefaultGroup(
+          groupRows.map((g) => ({
+            id: g.id,
+            name: g.name,
+            ...(g.description ? { description: g.description } : {}),
+            memberIds: Array.isArray(g.memberIds) ? g.memberIds : [],
+            ...(g.isAllStaff ? { isAllStaff: true } : {}),
+            ...(g.createdById ? { createdById: g.createdById } : {}),
+            ...(g.createdByName ? { createdByName: g.createdByName } : {}),
+            createdAt: g.createdAt.toISOString(),
+          }))
+        ),
+        notifications: notifRows.map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          type: n.type as CommNotification["type"],
+          ...(n.branchName ? { branchName: n.branchName } : {}),
+          ...(n.actorId ? { actorId: n.actorId } : {}),
+          ...(n.actorName ? { actorName: n.actorName } : {}),
+          ...(n.targetUserId ? { targetUserId: n.targetUserId } : {}),
+          readBy: Array.isArray(n.readBy) ? n.readBy : [],
+          createdAt: n.createdAt.toISOString(),
+        })),
+        messages: [...msgRows].reverse().map((m) => ({
+          id: m.id,
+          ...(m.tempId ? { tempId: m.tempId } : {}),
+          channelType: m.channelType === "dm" ? "dm" : "group",
+          senderId: m.senderId,
+          senderName: m.senderName,
+          ...(m.senderRole ? { senderRole: m.senderRole } : {}),
+          ...(m.senderBranch ? { senderBranch: m.senderBranch } : {}),
+          ...(m.targetUserId ? { targetUserId: m.targetUserId } : {}),
+          ...(m.groupId ? { groupId: m.groupId } : {}),
+          text: m.text,
+          kind: (m.kind as CommMessage["kind"]) || "text",
+          createdAt: m.createdAt.toISOString(),
+        })),
+      };
+      writeCommStateSync();
+      console.log(
+        `[CommServer] Hydrated ${commState.groups.length} group(s), ${commState.notifications.length} notification(s), ${commState.messages.length} message(s) from PostgreSQL.`
+      );
+    } else {
+      await seedCommRowsToDb(commState);
+      console.log("[CommServer] Seeded initial communication state into PostgreSQL.");
+    }
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      commDbReady = false;
+      console.warn('[CommServer] PostgreSQL tables not migrated yet; run "npm run db:migrate". Continuing with comm_state.json.');
+      return;
+    }
+    console.error("[CommServer] Failed hydrating comm state from PostgreSQL:", err);
+  }
+}
 
 function ensureDefaultGroup(groups: CommGroup[]): CommGroup[] {
   const safeGroups = Array.isArray(groups) ? groups.filter((g) => g && g.id && g.name) : [];
@@ -255,6 +524,7 @@ function addNotification(input: Partial<CommNotification>): CommNotification {
     commState.notifications = commState.notifications.slice(0, 300);
   }
   schedulePersistCommState();
+  void persistNotificationToDb(notif);
 
   if (notif.targetUserId) {
     sendToUser(notif.targetUserId, { type: "comm:notification", notification: notif });
@@ -300,6 +570,7 @@ function addChatMessage(input: Partial<CommMessage>): { msg: CommMessage; isDupl
     commState.messages = commState.messages.slice(-1000);
   }
   schedulePersistCommState();
+  void persistMessageToDb(msg);
 
   if (msg.channelType === "dm" && msg.targetUserId) {
     sendToUser(msg.targetUserId, { type: "comm:message", message: msg });
@@ -341,9 +612,27 @@ function upsertGroup(input: Partial<CommGroup>): CommGroup {
   }
   commState.groups = ensureDefaultGroup(commState.groups);
   schedulePersistCommState();
+  void persistGroupToDb(group);
 
   broadcastAll({ type: "comm:group_created", group });
   return group;
+}
+
+function markNotificationsRead(uid: string, notificationId?: string | null, all?: boolean): void {
+  const changedNotifs: CommNotification[] = [];
+  commState.notifications = commState.notifications.map((n) => {
+    if (all || n.id === notificationId) {
+      const readBy = Array.isArray(n.readBy) ? n.readBy : [];
+      if (!readBy.includes(uid)) {
+        const updated = { ...n, readBy: [...readBy, uid] };
+        changedNotifs.push(updated);
+        return updated;
+      }
+    }
+    return n;
+  });
+  schedulePersistCommState();
+  void persistReadUpdatesToDb(changedNotifs);
 }
 
 export function attachCommRoutes(app: express.Express) {
@@ -373,16 +662,7 @@ export function attachCommRoutes(app: express.Express) {
       const uid = String(userId || "").trim();
       if (!uid) return res.json({ success: true });
 
-      commState.notifications = commState.notifications.map((n) => {
-        if (all || n.id === notificationId) {
-          const readBy = Array.isArray(n.readBy) ? n.readBy : [];
-          if (!readBy.includes(uid)) {
-            return { ...n, readBy: [...readBy, uid] };
-          }
-        }
-        return n;
-      });
-      schedulePersistCommState();
+      markNotificationsRead(uid, notificationId, Boolean(all));
       broadcastAll({ type: "comm:notifications_read", userId: uid, notificationId: notificationId || null, all: Boolean(all) });
       res.json({ success: true });
     } catch (err: any) {
@@ -523,16 +803,7 @@ export function attachCommWebSocket(server: http.Server) {
       if (msgType === "notifications_read") {
         const uid = String(data.userId || senderMeta?.userId || "").trim();
         if (!uid) return;
-        commState.notifications = commState.notifications.map((n) => {
-          if (data.all || n.id === data.notificationId) {
-            const readBy = Array.isArray(n.readBy) ? n.readBy : [];
-            if (!readBy.includes(uid)) {
-              return { ...n, readBy: [...readBy, uid] };
-            }
-          }
-          return n;
-        });
-        schedulePersistCommState();
+        markNotificationsRead(uid, data.notificationId, Boolean(data.all));
         broadcastAll({
           type: "comm:notifications_read",
           userId: uid,

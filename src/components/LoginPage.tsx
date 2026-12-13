@@ -90,7 +90,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   const isSuperAdminInput = useMemo(() => {
     const cleanUser = customUsername.trim().toLowerCase();
-    return cleanUser === 'suvroadmin' || cleanUser === 'admin';
+    return (
+      cleanUser === 'superadmin@polycables.com' ||
+      cleanUser === 'superadmin' ||
+      cleanUser === 'suvroadmin' ||
+      cleanUser === 'admin'
+    );
   }, [customUsername]);
 
   const isAdminLoginDetected = Boolean(detectedAdminSp || isSuperAdminInput);
@@ -171,10 +176,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    const storedAdminPassword = localStorage.getItem('app_admin_password') || '123456';
+    const storedAdminPassword = localStorage.getItem('app_admin_password') || 'admin1234';
 
     // 1. Check Super Admin / AGM / Manager credentials
     if (
+      inputUserLower === 'superadmin@polycables.com' ||
+      inputUserLower === 'superadmin' ||
       inputUserLower === 'suvroadmin' ||
       inputUserLower === 'admin' ||
       inputUserLower === 'manager' ||
@@ -187,15 +194,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     ) {
       if (
         trimmedPassword === storedAdminPassword ||
-        trimmedPassword === '123456' ||
-        trimmedPassword === 'suvroadmin' ||
-        trimmedPassword === '1234'
+        trimmedPassword === 'admin1234'
       ) {
         const chosenBranch = (loginSelectedBranchId && loginSelectedBranchId !== 'all')
           ? branches.find(b => b.id === loginSelectedBranchId)
           : undefined;
         const user: AuthUser = {
-          username: inputUserLower || 'suvroadmin',
+          username: inputUserLower || 'superadmin@polycables.com',
+          email: inputUserLower.includes('@') ? inputUserLower : 'superadmin@polycables.com',
           name: 'Super Admin',
           role: 'admin',
           isSuperAdmin: true,
@@ -524,7 +530,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     setCustomUsername(e.target.value);
                     setError('');
                   }}
-                  placeholder="e.g. S01, S02, Kabir Hossain"
+                  placeholder="e.g. superadmin@polycables.com, S01, S02"
                   required
                   autoComplete="off"
                   autoCorrect="off"
@@ -554,9 +560,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     setPassword(e.target.value);
                     setError('');
                   }}
-                  placeholder="Enter password (min 6 digits)"
+                  placeholder="Enter password (min 6 chars)"
                   required
-                  inputMode="numeric"
+                  inputMode="text"
                   autoComplete="new-password"
                   autoCorrect="off"
                   autoCapitalize="none"

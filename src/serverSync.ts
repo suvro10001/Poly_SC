@@ -1,6 +1,8 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import { desc, eq, notInArray, sql } from "drizzle-orm";
+import { getDb, isDatabaseConfigured, isUndefinedTableError, schema } from "./db";
 
 // Application State File Path
 const DATA_DIR = path.resolve(process.cwd(), "data");
@@ -33,6 +35,10 @@ const sseClients = new Set<express.Response>();
 let saveDebounceTimer: NodeJS.Timeout | null = null;
 let hasPendingDiskWrite = false;
 let allowBackupShrinkOverwrite = false;
+let dbSyncReady = false;
+let isDbWriteInFlight = false;
+let isDbWritePending = false;
+let lastDbSenderId: string | null = null;
 
 function tryReadValidStateFile(filePath: string): Record<string, any> | null {
   try {
@@ -203,6 +209,87 @@ function sanitizeSalespersonRecordOnServer(s: any): boolean {
   return true;
 }
 
+function sanitizeServerStateInPlace(state: Record<string, any>): boolean {
+  let sanitized = false;
+  if (Array.isArray(state.deletedEntityIds)) {
+    const prevLen = state.deletedEntityIds.length;
+    state.deletedEntityIds = state.deletedEntityIds
+      .filter((id: any) => {
+        const s = String(id || '').trim();
+        return s.length > 1 && !/^\d{1,5}$/.test(s);
+      })
+      .slice(-10000);
+    if (state.deletedEntityIds.length !== prevLen) sanitized = true;
+  }
+  if (Array.isArray(state.salespersons)) {
+    const prevLen = state.salespersons.length;
+    state.salespersons = state.salespersons.filter(sanitizeSalespersonRecordOnServer);
+    if (state.salespersons.length !== prevLen) sanitized = true;
+  }
+  if (Array.isArray(state.branches)) {
+    const beforeJson = JSON.stringify(state.branches);
+    state.branches = state.branches
+      .filter((b: any) => {
+        const n = String(b?.name || b?.label || '').toLowerCase().trim();
+        return (
+          b &&
+          b?.id !== 'branch-main' &&
+          !n.includes('polycables store') &&
+          !n.includes('billing portal')
+        );
+      })
+      .map(sanitizeBranchRecordOnServer)
+      .sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
+    if (JSON.stringify(state.branches) !== beforeJson) sanitized = true;
+  }
+  // Boot normalization: map legacy branch-main to branch-1 and normalize bills/expenses
+  if (Array.isArray(state.storedBills)) {
+    const beforeBills = JSON.stringify(state.storedBills);
+    state.storedBills = state.storedBills.map((b: any) => {
+      if (!b || typeof b !== 'object') return b;
+      let branchId = b.branchId || b.header?.branchId;
+      if (branchId === 'branch-main' || !branchId || branchId === 'NONE') {
+        const rawBillNo = (b.header?.billNo || b.billNo || '').trim().toUpperCase();
+        const targetId = rawBillNo.startsWith('AS') ? 'branch-ashulia' : 'branch-1';
+        const targetName = rawBillNo.startsWith('AS') ? 'Ashulia Sales Center' : 'Madhupur Sales Center';
+        return {
+          ...b,
+          branchId: targetId,
+          branchName: b.branchName || targetName,
+          header: { ...(b.header || {}), branchId: targetId, branchName: b.header?.branchName || targetName }
+        };
+      }
+      return b;
+    });
+    state.stored_bills = state.storedBills;
+    if (JSON.stringify(state.storedBills) !== beforeBills) sanitized = true;
+  }
+  if (Array.isArray(state.expenses)) {
+    const beforeExp = JSON.stringify(state.expenses);
+    state.expenses = state.expenses.map((e: any) => {
+      if (!e || typeof e !== 'object') return e;
+      if (!e.branchId || e.branchId === 'branch-main') {
+        return { ...e, branchId: 'branch-1', branchName: e.branchName || 'Madhupur Sales Center' };
+      }
+      return e;
+    });
+    if (JSON.stringify(state.expenses) !== beforeExp) sanitized = true;
+  }
+  if (Array.isArray(state.bankDeposits)) {
+    const beforeDep = JSON.stringify(state.bankDeposits);
+    state.bankDeposits = state.bankDeposits.map((d: any) => {
+      if (!d || typeof d !== 'object') return d;
+      if (!d.branchId || d.branchId === 'branch-main') {
+        return { ...d, branchId: 'branch-1', branchName: d.branchName || 'Madhupur Sales Center' };
+      }
+      return d;
+    });
+    state.bank_deposits = state.bankDeposits;
+    if (JSON.stringify(state.bankDeposits) !== beforeDep) sanitized = true;
+  }
+  return sanitized;
+}
+
 // Initial Load & Automatic Self-Healing from Disk
 try {
   const mainState = tryReadValidStateFile(APP_STATE_FILE);
@@ -227,83 +314,7 @@ try {
     console.log("[ServerSync] No valid app_state found on startup, initializing clean {} state files.");
   }
 
-  let sanitizedOnBoot = false;
-  if (Array.isArray(serverAppState.deletedEntityIds)) {
-    const prevLen = serverAppState.deletedEntityIds.length;
-    serverAppState.deletedEntityIds = serverAppState.deletedEntityIds
-      .filter((id: any) => {
-        const s = String(id || '').trim();
-        return s.length > 1 && !/^\d{1,5}$/.test(s);
-      })
-      .slice(-10000);
-    if (serverAppState.deletedEntityIds.length !== prevLen) sanitizedOnBoot = true;
-  }
-  if (Array.isArray(serverAppState.salespersons)) {
-    const prevLen = serverAppState.salespersons.length;
-    serverAppState.salespersons = serverAppState.salespersons.filter(sanitizeSalespersonRecordOnServer);
-    if (serverAppState.salespersons.length !== prevLen) sanitizedOnBoot = true;
-  }
-  if (Array.isArray(serverAppState.branches)) {
-    const beforeJson = JSON.stringify(serverAppState.branches);
-    serverAppState.branches = serverAppState.branches
-      .filter((b: any) => {
-        const n = String(b?.name || b?.label || '').toLowerCase().trim();
-        return (
-          b &&
-          b?.id !== 'branch-main' &&
-          !n.includes('polycables store') &&
-          !n.includes('billing portal')
-        );
-      })
-      .map(sanitizeBranchRecordOnServer)
-      .sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
-    if (JSON.stringify(serverAppState.branches) !== beforeJson) sanitizedOnBoot = true;
-  }
-  // Boot normalization: map legacy branch-main to branch-1 and normalize bills/expenses
-  if (Array.isArray(serverAppState.storedBills)) {
-    const beforeBills = JSON.stringify(serverAppState.storedBills);
-    serverAppState.storedBills = serverAppState.storedBills.map((b: any) => {
-      if (!b || typeof b !== 'object') return b;
-      let branchId = b.branchId || b.header?.branchId;
-      if (branchId === 'branch-main' || !branchId || branchId === 'NONE') {
-        const rawBillNo = (b.header?.billNo || b.billNo || '').trim().toUpperCase();
-        const targetId = rawBillNo.startsWith('AS') ? 'branch-ashulia' : 'branch-1';
-        const targetName = rawBillNo.startsWith('AS') ? 'Ashulia Sales Center' : 'Madhupur Sales Center';
-        return {
-          ...b,
-          branchId: targetId,
-          branchName: b.branchName || targetName,
-          header: { ...(b.header || {}), branchId: targetId, branchName: b.header?.branchName || targetName }
-        };
-      }
-      return b;
-    });
-    serverAppState.stored_bills = serverAppState.storedBills;
-    if (JSON.stringify(serverAppState.storedBills) !== beforeBills) sanitizedOnBoot = true;
-  }
-  if (Array.isArray(serverAppState.expenses)) {
-    const beforeExp = JSON.stringify(serverAppState.expenses);
-    serverAppState.expenses = serverAppState.expenses.map((e: any) => {
-      if (!e || typeof e !== 'object') return e;
-      if (!e.branchId || e.branchId === 'branch-main') {
-        return { ...e, branchId: 'branch-1', branchName: e.branchName || 'Madhupur Sales Center' };
-      }
-      return e;
-    });
-    if (JSON.stringify(serverAppState.expenses) !== beforeExp) sanitizedOnBoot = true;
-  }
-  if (Array.isArray(serverAppState.bankDeposits)) {
-    const beforeDep = JSON.stringify(serverAppState.bankDeposits);
-    serverAppState.bankDeposits = serverAppState.bankDeposits.map((d: any) => {
-      if (!d || typeof d !== 'object') return d;
-      if (!d.branchId || d.branchId === 'branch-main') {
-        return { ...d, branchId: 'branch-1', branchName: d.branchName || 'Madhupur Sales Center' };
-      }
-      return d;
-    });
-    serverAppState.bank_deposits = serverAppState.bankDeposits;
-    if (JSON.stringify(serverAppState.bankDeposits) !== beforeDep) sanitizedOnBoot = true;
-  }
+  const sanitizedOnBoot = sanitizeServerStateInPlace(serverAppState);
 
   if (sanitizedOnBoot || needsMainFileRepair || needsBackupFileRepair) {
     const bootDataStr = JSON.stringify(serverAppState);
@@ -395,8 +406,330 @@ process.on("exit", () => {
   }
 });
 
+const DB_META_KEYS = new Set([
+  "_syncProtocolVersion",
+  "_updatedAt",
+  "_restoreEpoch",
+  "_itemsCleared",
+  "itemsVersion",
+  "activeEffectiveDate",
+]);
+
+function extractPersistableSliceEntries(state: Record<string, any>): Array<[string, unknown]> {
+  return Object.entries(state).filter(([key, value]) => {
+    if (!key || value === undefined) return false;
+    if (DB_META_KEYS.has(key)) return false;
+    if (key.startsWith("_") && key !== "_cloudFailoverState" && key !== "_cloudFailoverUpdatedAt") {
+      return false;
+    }
+    return true;
+  });
+}
+
+async function writeServerStateSnapshotToDb(
+  snapshotState: Record<string, any>,
+  version: number,
+  senderId: string | null
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const updatedAt = snapshotState._updatedAt ? new Date(String(snapshotState._updatedAt)) : new Date();
+  const safeUpdatedAt = Number.isNaN(updatedAt.getTime()) ? new Date() : updatedAt;
+  const entries = extractPersistableSliceEntries(snapshotState);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .insert(schema.appSyncMeta)
+      .values({
+        id: "singleton",
+        version,
+        restoreEpoch: Number(snapshotState._restoreEpoch || 0),
+        itemsVersion: Number(snapshotState.itemsVersion || 0),
+        itemsCleared: Boolean(snapshotState._itemsCleared),
+        syncProtocolVersion: Number(snapshotState._syncProtocolVersion || 2),
+        activeEffectiveDate:
+          typeof snapshotState.activeEffectiveDate === "string"
+            ? snapshotState.activeEffectiveDate
+            : null,
+        updatedAt: safeUpdatedAt,
+      })
+      .onConflictDoUpdate({
+        target: schema.appSyncMeta.id,
+        set: {
+          version: sql`excluded.version`,
+          restoreEpoch: sql`excluded.restore_epoch`,
+          itemsVersion: sql`excluded.items_version`,
+          itemsCleared: sql`excluded.items_cleared`,
+          syncProtocolVersion: sql`excluded.sync_protocol_version`,
+          activeEffectiveDate: sql`excluded.active_effective_date`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      });
+
+    const activeKeys = entries.map(([k]) => k);
+    if (activeKeys.length === 0) {
+      await tx.delete(schema.appSyncSlices);
+    } else {
+      await tx
+        .delete(schema.appSyncSlices)
+        .where(notInArray(schema.appSyncSlices.sliceKey, activeKeys));
+
+      await tx
+        .insert(schema.appSyncSlices)
+        .values(
+          entries.map(([sliceKey, value]) => ({
+            sliceKey,
+            value,
+            version,
+            senderId,
+            updatedAt: safeUpdatedAt,
+          }))
+        )
+        .onConflictDoUpdate({
+          target: schema.appSyncSlices.sliceKey,
+          set: {
+            value: sql`excluded.value`,
+            version: sql`excluded.version`,
+            senderId: sql`excluded.sender_id`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+    }
+  });
+}
+
+export async function flushServerSyncToDb(): Promise<void> {
+  if (!isDatabaseConfigured() || !dbSyncReady) return;
+  if (isDbWriteInFlight) {
+    isDbWritePending = true;
+    return;
+  }
+  isDbWriteInFlight = true;
+  try {
+    do {
+      isDbWritePending = false;
+      await writeServerStateSnapshotToDb(serverAppState, appStateVersion, lastDbSenderId);
+    } while (isDbWritePending);
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      dbSyncReady = false;
+      console.warn('[ServerSync] PostgreSQL tables not found; run "npm run db:migrate" to enable DB persistence.');
+    } else {
+      console.error("[ServerSync] Failed writing state to PostgreSQL:", err);
+    }
+  } finally {
+    isDbWriteInFlight = false;
+  }
+}
+
+async function seedDiskBackupsIntoDb(onlyIfEmpty: boolean = true): Promise<number> {
+  const db = getDb();
+  if (!db || !fs.existsSync(AUTO_BACKUP_DIR)) return 0;
+
+  if (onlyIfEmpty) {
+    const existing = await db
+      .select({ dateKey: schema.automatedBackups.dateKey })
+      .from(schema.automatedBackups)
+      .limit(1);
+    if (existing.length > 0) return 0;
+  }
+
+  const files = fs
+    .readdirSync(AUTO_BACKUP_DIR)
+    .filter((name) => /^backup-\d{4}-\d{2}-\d{2}\.json$/.test(name));
+
+  let seededCount = 0;
+  for (const filename of files) {
+    const filePath = path.join(AUTO_BACKUP_DIR, filename);
+    try {
+      const raw = fs.readFileSync(filePath, "utf-8");
+      if (!raw || !raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") continue;
+      const dateKey = filename.slice("backup-".length, -".json".length);
+      const dataObj = (parsed.data && typeof parsed.data === "object" ? parsed.data : {}) as Record<string, unknown>;
+      const recordCount = Object.keys(dataObj).reduce((acc, k) => {
+        const val = dataObj[k];
+        return acc + (Array.isArray(val) ? val.length : 1);
+      }, 0);
+      const backupTs = parsed.backupDate ? new Date(String(parsed.backupDate)) : new Date();
+      const safeTs = Number.isNaN(backupTs.getTime()) ? new Date() : backupTs;
+
+      const inserted = await db
+        .insert(schema.automatedBackups)
+        .values({
+          dateKey,
+          backupType: String(parsed.backupType || "automated_daily"),
+          appTitle: String(parsed.appTitle || "Polycables Store & Billing ERP - Automated Daily Backup"),
+          recordCount,
+          sizeBytes: Buffer.byteLength(raw, "utf-8"),
+          data: parsed as Record<string, unknown>,
+          createdAt: safeTs,
+          updatedAt: safeTs,
+        })
+        .onConflictDoNothing()
+        .returning({ dateKey: schema.automatedBackups.dateKey });
+      if (inserted.length > 0) seededCount += 1;
+    } catch (err) {
+      console.warn(`[ServerSync] Skipped seeding invalid backup file ${filename}:`, err);
+    }
+  }
+  return seededCount;
+}
+
+export async function seedServerSyncIntoDb(options?: {
+  adminPassword?: string;
+}): Promise<{ slicesSeeded: number; backupsSeeded: number }> {
+  const db = getDb();
+  if (!db) {
+    throw new Error("DATABASE_URL is not configured.");
+  }
+
+  if (options?.adminPassword) {
+    serverAppState.adminPassword = options.adminPassword;
+    serverAppState._syncProtocolVersion = 2;
+    serverAppState._updatedAt = new Date().toISOString();
+    const serialized = JSON.stringify(serverAppState);
+    atomicWriteJsonFileSync(APP_STATE_FILE, APP_STATE_TEMP, serialized);
+    atomicWriteJsonFileSync(APP_STATE_BACKUP, APP_STATE_BACKUP_TEMP, serialized);
+  }
+
+  const existingSlices = await db
+    .select({ sliceKey: schema.appSyncSlices.sliceKey })
+    .from(schema.appSyncSlices)
+    .limit(1);
+
+  dbSyncReady = true;
+
+  let slicesSeeded = 0;
+  if (existingSlices.length === 0) {
+    const entries = extractPersistableSliceEntries(serverAppState);
+    await writeServerStateSnapshotToDb(serverAppState, appStateVersion, "seed");
+    slicesSeeded = entries.length;
+  } else {
+    const entries = extractPersistableSliceEntries(serverAppState);
+    const now = new Date();
+    await db
+      .insert(schema.appSyncMeta)
+      .values({
+        id: "singleton",
+        version: appStateVersion,
+        restoreEpoch: Number(serverAppState._restoreEpoch || 0),
+        itemsVersion: Number(serverAppState.itemsVersion || 0),
+        itemsCleared: Boolean(serverAppState._itemsCleared),
+        syncProtocolVersion: Number(serverAppState._syncProtocolVersion || 2),
+        activeEffectiveDate:
+          typeof serverAppState.activeEffectiveDate === "string"
+            ? serverAppState.activeEffectiveDate
+            : null,
+        updatedAt: now,
+      })
+      .onConflictDoNothing();
+    if (entries.length > 0) {
+      await db
+        .insert(schema.appSyncSlices)
+        .values(
+          entries.map(([sliceKey, value]) => ({
+            sliceKey,
+            value,
+            version: appStateVersion,
+            senderId: "seed",
+            updatedAt: now,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+    if (options?.adminPassword) {
+      await db
+        .insert(schema.appSyncSlices)
+        .values({
+          sliceKey: "adminPassword",
+          value: options.adminPassword,
+          version: appStateVersion,
+          senderId: "seed",
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: schema.appSyncSlices.sliceKey,
+          set: {
+            value: sql`excluded.value`,
+            version: sql`excluded.version`,
+            senderId: sql`excluded.sender_id`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+      slicesSeeded = 1;
+    }
+  }
+
+  const backupsSeeded = await seedDiskBackupsIntoDb(false);
+  return { slicesSeeded, backupsSeeded };
+}
+
+export async function hydrateServerSyncFromDb(): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  try {
+    const [metaRows, sliceRows] = await Promise.all([
+      db.select().from(schema.appSyncMeta).where(eq(schema.appSyncMeta.id, "singleton")),
+      db.select().from(schema.appSyncSlices),
+    ]);
+
+    dbSyncReady = true;
+
+    if (sliceRows.length > 0 || metaRows.length > 0) {
+      const loaded: Record<string, any> = {};
+      for (const row of sliceRows) {
+        loaded[row.sliceKey] = row.value;
+      }
+      const meta = metaRows[0];
+      if (meta) {
+        loaded._syncProtocolVersion = meta.syncProtocolVersion;
+        loaded._restoreEpoch = meta.restoreEpoch;
+        loaded.itemsVersion = meta.itemsVersion;
+        loaded._itemsCleared = meta.itemsCleared;
+        loaded._updatedAt = meta.updatedAt.toISOString();
+        if (meta.activeEffectiveDate) {
+          loaded.activeEffectiveDate = meta.activeEffectiveDate;
+        }
+        if (meta.version > appStateVersion) {
+          appStateVersion = meta.version;
+        }
+      }
+
+      const sanitized = sanitizeServerStateInPlace(loaded);
+      serverAppState = loaded;
+      const serialized = JSON.stringify(serverAppState);
+      atomicWriteJsonFileSync(APP_STATE_FILE, APP_STATE_TEMP, serialized);
+      atomicWriteJsonFileSync(APP_STATE_BACKUP, APP_STATE_BACKUP_TEMP, serialized);
+      if (sanitized) {
+        await writeServerStateSnapshotToDb(serverAppState, appStateVersion, null);
+      }
+      console.log(`[ServerSync] Hydrated ${sliceRows.length} state slice(s) from PostgreSQL.`);
+    } else if (hasMeaningfulStateKeys(serverAppState)) {
+      await writeServerStateSnapshotToDb(serverAppState, appStateVersion, "seed");
+      console.log(
+        `[ServerSync] Seeded PostgreSQL with ${extractPersistableSliceEntries(serverAppState).length} existing slice(s) from local disk.`
+      );
+    } else {
+      console.log("[ServerSync] Connected to PostgreSQL (empty initial state).");
+    }
+
+    await seedDiskBackupsIntoDb();
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      dbSyncReady = false;
+      console.warn('[ServerSync] PostgreSQL tables not migrated yet; run "npm run db:migrate". Continuing with local JSON fallback.');
+      return;
+    }
+    console.error("[ServerSync] PostgreSQL hydration failed; continuing with local disk state:", err);
+  }
+}
+
 /**
- * Atomic Disk Persistence
+ * Atomic Disk & PostgreSQL Persistence
  */
 export function persistStateImmediately() {
   if (saveDebounceTimer) {
@@ -405,6 +738,9 @@ export function persistStateImmediately() {
   }
   hasPendingDiskWrite = true;
   void flushStateToDiskAsync();
+  if (dbSyncReady) {
+    void flushServerSyncToDb();
+  }
 }
 
 function scheduleStateSave() {
@@ -415,6 +751,9 @@ function scheduleStateSave() {
   saveDebounceTimer = setTimeout(() => {
     saveDebounceTimer = null;
     void flushStateToDiskAsync();
+    if (dbSyncReady) {
+      void flushServerSyncToDb();
+    }
   }, 60);
 }
 
@@ -966,6 +1305,7 @@ export function initServerSync(app: express.Express) {
       }
 
       // Merge into authoritative state
+      lastDbSenderId = clientId ? String(clientId) : null;
       mergePatchIntoServerState(patch);
       if (patch._isRestore || patch._forceClear) {
         persistStateImmediately();
@@ -1451,6 +1791,11 @@ export function initServerSync(app: express.Express) {
   app.get("/api/sync/status", (_req, res) => {
     res.json({
       status: "online",
+      database: isDatabaseConfigured()
+        ? dbSyncReady
+          ? "postgresql"
+          : "postgresql_pending_migration"
+        : "file",
       version: appStateVersion,
       clientCount: sseClients.size,
       itemsCount: Array.isArray(serverAppState.items) ? serverAppState.items.length : 0,
@@ -1810,6 +2155,7 @@ export function initServerSync(app: express.Express) {
         return res.status(400).json({ success: false, error: "Invalid cloud failover config" });
       }
       const nowIso = new Date().toISOString();
+      lastDbSenderId = clientId ? String(clientId) : null;
       serverAppState._cloudFailoverState = config;
       serverAppState._cloudFailoverUpdatedAt = nowIso;
       hasPendingDiskWrite = true;
@@ -1893,8 +2239,8 @@ export function initServerSync(app: express.Express) {
     }
   }, 20000);
 
-  // 6. Automated Daily Cloud Backup Endpoints
-  app.post("/api/backups/automated", (req, res) => {
+  // 6. Automated Daily Cloud Backup Endpoints (PostgreSQL primary + local disk cache)
+  app.post("/api/backups/automated", async (req, res) => {
     try {
       let body = req.body;
       if (typeof body === "string") {
@@ -1905,6 +2251,29 @@ export function initServerSync(app: express.Express) {
       const { dateKey, backup, force } = body || {};
       const key = dateKey || new Date().toISOString().slice(0, 10);
       const targetFile = path.join(AUTO_BACKUP_DIR, `backup-${key}.json`);
+      const db = dbSyncReady ? getDb() : null;
+
+      if (db && !force) {
+        const existingDb = await db
+          .select({
+            dateKey: schema.automatedBackups.dateKey,
+            updatedAt: schema.automatedBackups.updatedAt,
+            sizeBytes: schema.automatedBackups.sizeBytes,
+          })
+          .from(schema.automatedBackups)
+          .where(eq(schema.automatedBackups.dateKey, key))
+          .limit(1);
+        if (existingDb.length > 0) {
+          return res.json({
+            success: true,
+            dateKey: key,
+            alreadyExisted: true,
+            timestamp: existingDb[0].updatedAt.toISOString(),
+            sizeBytes: existingDb[0].sizeBytes,
+            message: `Backup for ${key} already exists in PostgreSQL database.`,
+          });
+        }
+      }
 
       // If already backed up today and not forced, return existing status
       if (fs.existsSync(targetFile) && !force) {
@@ -1928,6 +2297,39 @@ export function initServerSync(app: express.Express) {
       };
 
       const serialized = JSON.stringify(backupData, null, 2);
+      const sizeBytes = Buffer.byteLength(serialized, "utf-8");
+      const recordCount = Object.keys(backupData.data || {}).reduce((acc: number, k: string) => {
+        const val = backupData.data[k];
+        return acc + (Array.isArray(val) ? val.length : 1);
+      }, 0);
+      const now = new Date();
+
+      if (db) {
+        await db
+          .insert(schema.automatedBackups)
+          .values({
+            dateKey: key,
+            backupType: String(backupData.backupType || "automated_daily"),
+            appTitle: String(backupData.appTitle || "Polycables Store & Billing ERP - Automated Daily Backup"),
+            recordCount,
+            sizeBytes,
+            data: backupData as Record<string, unknown>,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: schema.automatedBackups.dateKey,
+            set: {
+              backupType: sql`excluded.backup_type`,
+              appTitle: sql`excluded.app_title`,
+              recordCount: sql`excluded.record_count`,
+              sizeBytes: sql`excluded.size_bytes`,
+              data: sql`excluded.data`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          });
+      }
+
       fs.writeFileSync(targetFile, serialized, "utf-8");
 
       // Update manifest
@@ -1942,20 +2344,17 @@ export function initServerSync(app: express.Express) {
       const updatedHistory = [
         {
           dateKey: key,
-          timestamp: new Date().toISOString(),
+          timestamp: now.toISOString(),
           filename: `backup-${key}.json`,
-          sizeBytes: Buffer.byteLength(serialized, "utf-8"),
-          recordCount: Object.keys(backupData.data || {}).reduce((acc: number, k: string) => {
-            const val = backupData.data[k];
-            return acc + (Array.isArray(val) ? val.length : 1);
-          }, 0)
+          sizeBytes,
+          recordCount,
         },
         ...history.filter((h: any) => h.dateKey !== key)
       ].slice(0, 30); // Keep last 30 daily snapshots
 
       manifest = {
         lastBackupDate: key,
-        lastBackupTimestamp: new Date().toISOString(),
+        lastBackupTimestamp: now.toISOString(),
         totalSnapshots: updatedHistory.length,
         history: updatedHistory
       };
@@ -1965,7 +2364,7 @@ export function initServerSync(app: express.Express) {
         success: true,
         dateKey: key,
         timestamp: manifest.lastBackupTimestamp,
-        sizeBytes: Buffer.byteLength(serialized, "utf-8"),
+        sizeBytes,
         totalSnapshots: updatedHistory.length
       });
     } catch (err: any) {
@@ -1974,8 +2373,39 @@ export function initServerSync(app: express.Express) {
     }
   });
 
-  app.get("/api/backups/automated", (_req, res) => {
+  app.get("/api/backups/automated", async (_req, res) => {
     try {
+      const db = dbSyncReady ? getDb() : null;
+      if (db) {
+        const rows = await db
+          .select({
+            dateKey: schema.automatedBackups.dateKey,
+            updatedAt: schema.automatedBackups.updatedAt,
+            sizeBytes: schema.automatedBackups.sizeBytes,
+            recordCount: schema.automatedBackups.recordCount,
+          })
+          .from(schema.automatedBackups)
+          .orderBy(desc(schema.automatedBackups.dateKey))
+          .limit(30);
+
+        if (rows.length > 0) {
+          const history = rows.map((r) => ({
+            dateKey: r.dateKey,
+            timestamp: r.updatedAt.toISOString(),
+            filename: `backup-${r.dateKey}.json`,
+            sizeBytes: r.sizeBytes,
+            recordCount: r.recordCount,
+          }));
+          return res.json({
+            success: true,
+            lastBackupDate: history[0].dateKey,
+            lastBackupTimestamp: history[0].timestamp,
+            totalSnapshots: history.length,
+            history,
+          });
+        }
+      }
+
       const manifestFile = path.join(AUTO_BACKUP_DIR, "manifest.json");
       if (fs.existsSync(manifestFile)) {
         const raw = fs.readFileSync(manifestFile, "utf-8");
@@ -1987,9 +2417,23 @@ export function initServerSync(app: express.Express) {
     }
   });
 
-  app.get("/api/backups/automated/:dateKey", (req, res) => {
+  app.get("/api/backups/automated/:dateKey", async (req, res) => {
     try {
       const key = req.params.dateKey;
+      const db = dbSyncReady ? getDb() : null;
+      if (db) {
+        const rows = await db
+          .select({ data: schema.automatedBackups.data })
+          .from(schema.automatedBackups)
+          .where(eq(schema.automatedBackups.dateKey, key))
+          .limit(1);
+        if (rows.length > 0) {
+          res.setHeader("Content-Disposition", `attachment; filename=backup-${key}.json`);
+          res.setHeader("Content-Type", "application/json");
+          return res.send(JSON.stringify(rows[0].data, null, 2));
+        }
+      }
+
       const targetFile = path.join(AUTO_BACKUP_DIR, `backup-${key}.json`);
       if (fs.existsSync(targetFile)) {
         res.setHeader("Content-Disposition", `attachment; filename=backup-${key}.json`);

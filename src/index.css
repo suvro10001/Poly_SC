@@ -170,6 +170,190 @@ button, input, select, textarea {
   background-color: rgba(148, 163, 184, 0.7);
 }
 
+/* Shared aurora shell: keep every screen in the same visual system */
+#main-content-area {
+  background: transparent;
+  scrollbar-color: rgba(34, 211, 238, 0.38) rgba(6, 24, 36, 0.18);
+}
+
+#main-content-area table {
+  border-color: rgba(186, 230, 253, 0.12);
+}
+
+#main-content-area table tbody tr {
+  border-color: rgba(186, 230, 253, 0.08);
+}
+
+#main-content-area table tbody tr:hover {
+  background: rgba(34, 211, 238, 0.065);
+}
+
+.expense-statement-table,
+.expense-statement-table th,
+.expense-statement-table td,
+.bank-report-table,
+.bank-report-table th,
+.bank-report-table td {
+  border: 1px solid #000;
+}
+
+.expense-statement-table,
+.bank-report-table {
+  border-collapse: collapse;
+}
+
+#main-content-area input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+#main-content-area select,
+#main-content-area textarea {
+  border-color: rgba(186, 230, 253, 0.18);
+}
+
+#main-content-area button {
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+@media screen {
+  .aurora-app-canvas [class*="text-"] {
+    color: #f8fafc !important;
+  }
+
+  .aurora-app-canvas :where(
+    [class~="bg-white"],
+    [class~="bg-white/90"],
+    [class~="bg-white/95"],
+    [class~="bg-white/100"],
+    [class~="bg-slate-50"],
+    [class~="bg-slate-100"],
+    [class~="bg-slate-200"],
+    [class~="bg-gray-50"],
+    [class~="bg-gray-100"],
+    [class~="bg-gray-200"],
+    [class~="bg-zinc-50"],
+    [class~="bg-zinc-100"],
+    [class~="bg-zinc-200"],
+    [class~="bg-neutral-50"],
+    [class~="bg-neutral-100"],
+    [class~="bg-neutral-200"],
+    [class~="bg-stone-50"],
+    [class~="bg-stone-100"],
+    [class~="bg-stone-200"],
+    [class~="bg-blue-50"],
+    [class~="bg-blue-100"],
+    [class~="bg-indigo-50"],
+    [class~="bg-indigo-100"],
+    [class~="bg-sky-50"],
+    [class~="bg-sky-100"],
+    [class~="bg-cyan-50"],
+    [class~="bg-cyan-100"],
+    [class~="bg-teal-50"],
+    [class~="bg-teal-100"],
+    [class~="bg-emerald-50"],
+    [class~="bg-emerald-100"],
+    [class~="bg-green-50"],
+    [class~="bg-green-100"],
+    [class~="bg-lime-50"],
+    [class~="bg-lime-100"],
+    [class~="bg-amber-50"],
+    [class~="bg-amber-100"],
+    [class~="bg-yellow-50"],
+    [class~="bg-yellow-100"],
+    [class~="bg-orange-50"],
+    [class~="bg-orange-100"],
+    [class~="bg-red-50"],
+    [class~="bg-red-100"],
+    [class~="bg-purple-50"],
+    [class~="bg-purple-100"],
+    [class~="bg-violet-50"],
+    [class~="bg-violet-100"],
+    [class~="bg-pink-50"],
+    [class~="bg-pink-100"],
+    [class~="bg-fuchsia-50"],
+    [class~="bg-fuchsia-100"],
+    [class~="bg-rose-50"],
+    [class~="bg-rose-100"],
+    [class~="bg-[#ffffff]"],
+    [class~="bg-[#fff]"],
+    [style*="background-color: #ffffff"],
+    [style*="background-color: #fff"],
+    [style*="background-color: white"],
+    [style*="background-color: rgb(255, 255, 255)"],
+    [style*="background: #ffffff"],
+    [style*="background: #fff"],
+    [style*="background: white"],
+    [style*="background: rgb(255, 255, 255)"]
+  ) {
+    color: #0f172a !important;
+  }
+
+  .aurora-app-canvas :where(
+    [class~="bg-white"],
+    [class~="bg-white/90"],
+    [class~="bg-white/95"],
+    [class~="bg-white/100"],
+    [class~="bg-slate-50"],
+    [class~="bg-slate-100"],
+    [class~="bg-slate-200"],
+    [class~="bg-gray-50"],
+    [class~="bg-gray-100"],
+    [class~="bg-gray-200"],
+    [class~="bg-zinc-50"],
+    [class~="bg-zinc-100"],
+    [class~="bg-zinc-200"],
+    [class~="bg-neutral-50"],
+    [class~="bg-neutral-100"],
+    [class~="bg-neutral-200"],
+    [class~="bg-stone-50"],
+    [class~="bg-stone-100"],
+    [class~="bg-stone-200"],
+    [class~="bg-blue-50"],
+    [class~="bg-blue-100"],
+    [class~="bg-indigo-50"],
+    [class~="bg-indigo-100"],
+    [class~="bg-sky-50"],
+    [class~="bg-sky-100"],
+    [class~="bg-cyan-50"],
+    [class~="bg-cyan-100"],
+    [class~="bg-teal-50"],
+    [class~="bg-teal-100"],
+    [class~="bg-emerald-50"],
+    [class~="bg-emerald-100"],
+    [class~="bg-green-50"],
+    [class~="bg-green-100"],
+    [class~="bg-lime-50"],
+    [class~="bg-lime-100"],
+    [class~="bg-amber-50"],
+    [class~="bg-amber-100"],
+    [class~="bg-yellow-50"],
+    [class~="bg-yellow-100"],
+    [class~="bg-orange-50"],
+    [class~="bg-orange-100"],
+    [class~="bg-red-50"],
+    [class~="bg-red-100"],
+    [class~="bg-purple-50"],
+    [class~="bg-purple-100"],
+    [class~="bg-violet-50"],
+    [class~="bg-violet-100"],
+    [class~="bg-pink-50"],
+    [class~="bg-pink-100"],
+    [class~="bg-fuchsia-50"],
+    [class~="bg-fuchsia-100"],
+    [class~="bg-rose-50"],
+    [class~="bg-rose-100"],
+    [class~="bg-[#ffffff]"],
+    [class~="bg-[#fff]"],
+    [style*="background-color: #ffffff"],
+    [style*="background-color: #fff"],
+    [style*="background-color: white"],
+    [style*="background-color: rgb(255, 255, 255)"],
+    [style*="background: #ffffff"],
+    [style*="background: #fff"],
+    [style*="background: white"],
+    [style*="background: rgb(255, 255, 255)"]
+  ) [class*="text-"] {
+    color: #0f172a !important;
+  }
+}
+
 /* Aurora Glassmorphism Canvas matching style.jpeg */
 .aurora-app-canvas {
   position: relative;
@@ -366,6 +550,7 @@ input[type="number"] {
   .delivery-challan-badge,
   .challan-badge,
   .requisition-slip-badge,
+  .requisition-entry-badge,
   .bill-title-badge,
   .bill-paper-dimensions .bg-slate-950,
   .bill-paper-dimensions .bg-slate-900,
@@ -383,6 +568,8 @@ input[type="number"] {
     visibility: visible !important;
     opacity: 1 !important;
     display: inline-block !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   /* Table borders & structure in print hard copy */
@@ -614,12 +801,22 @@ input[type="number"] {
     print-color-adjust: exact !important;
   }
 
+  #expense-statement-report-content table th,
+  #expense-statement-report-content table td,
+  #expense-statement-report-content-modal table th,
+  #expense-statement-report-content-modal table td {
+    border: 1px solid #000000 !important;
+  }
+
   .expense-statement-sheet {
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 auto !important;
-    padding: 0 !important;
-    border: none !important;
+    padding: 4mm !important;
+    border: 1px solid #000000 !important;
+    box-sizing: border-box !important;
+    box-decoration-break: clone !important;
+    -webkit-box-decoration-break: clone !important;
     box-shadow: none !important;
   }
 
@@ -822,12 +1019,12 @@ input[type="number"] {
   }
 
   .bill-paper-dimensions {
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-    page-break-after: avoid !important;
-    break-after: avoid !important;
     page-break-before: avoid !important;
-    break-before: avoid !important;
+    page-break-after: avoid !important;
+    page-break-inside: avoid !important;
+    break-before: avoid-page !important;
+    break-after: avoid-page !important;
+    break-inside: avoid-page !important;
     position: relative !important;
     top: 0 !important;
     left: auto !important;

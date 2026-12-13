@@ -524,6 +524,7 @@ export interface Salesperson {
 export interface AuthUser {
   id?: string;
   username: string;
+  email?: string;
   name: string;
   role: 'admin' | 'salesperson' | 'agm' | 'user' | 'accountant' | 'super_admin' | 'Super Admin' | string;
   salespersonCode?: string;

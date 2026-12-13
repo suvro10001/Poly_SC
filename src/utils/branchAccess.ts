@@ -21,6 +21,9 @@ export function isSuvroAdmin(user: AuthUser | Salesperson | null | undefined): b
   const role = (((user as any).role || '') + ' ' + ((user as any).userRole || '')).toLowerCase().trim();
   const email = ((user as any).email || '').toLowerCase().trim();
   return (
+    username === 'superadmin@polycables.com' ||
+    username === 'superadmin' ||
+    email === 'superadmin@polycables.com' ||
     username === 'suvroadmin' ||
     username === 'suvro' ||
     code === 'suvroadmin' ||
@@ -36,10 +39,14 @@ export function isStrictSuperAdmin(user: AuthUser | Salesperson | null | undefin
   if (!user) return false;
   const username = ((user as any).username || '').toLowerCase().trim();
   const code = ((user as any).salespersonCode || (user as any).code || '').toLowerCase().trim();
+  const email = ((user as any).email || '').toLowerCase().trim();
   const role = (user.role || '').toLowerCase().trim();
   const userRole = ((user as any).userRole || '').toLowerCase().trim();
 
   if (
+    username === 'superadmin@polycables.com' ||
+    username === 'superadmin' ||
+    email === 'superadmin@polycables.com' ||
     username === 'suvroadmin' ||
     username === 'suvro' ||
     code === 'suvroadmin' ||
@@ -89,6 +96,8 @@ export function isDefaultAdmin(
   // Root Super Admin account retains system session integrity, all individual regional admins can be edited and deleted
   return (
     Boolean(sp.isSuperAdmin) ||
+    username === 'superadmin@polycables.com' ||
+    username === 'superadmin' ||
     username === 'suvroadmin' ||
     code === 'suvroadmin' ||
     name === 'suvroadmin'
@@ -816,38 +825,70 @@ export function hasUserTarget(sp?: Salesperson | null): boolean {
   return false;
 }
 
-export function isMarketingOfficer(sp?: Salesperson | null): boolean {
+export function isAdminSalesperson(sp?: Salesperson | null): boolean {
   if (!sp) return false;
-  if (sp.userType === 'marketing') return true;
-  const role = (sp.role || '').toLowerCase();
-  const desig = (sp.designation || '').toLowerCase();
+  const username = (sp.username || '').trim().toLowerCase();
+  const name = (sp.name || '').trim().toLowerCase();
+  const code = (sp.code || '').trim().toLowerCase();
+  const userType = String(sp.userType || '').trim().toLowerCase();
+
+  return (
+    isAnyAdmin(sp) ||
+    sp.isSuperAdmin === true ||
+    userType === 'admin' ||
+    code === '111' ||
+    code.startsWith('adm') ||
+    username.includes('admin') ||
+    /\badmin\b/.test(name)
+  );
+}
+
+export function isAdminMarketingLabel(
+  name?: string | null,
+  salespersons: Salesperson[] = []
+): boolean {
+  const cleanName = (name || '').trim().toLowerCase();
+  if (!cleanName) return false;
   if (
-    role.includes('marketing') ||
-    role.includes('representative') ||
-    role.includes('officer') ||
-    role.includes('sales') ||
-    role.includes('in-charge') ||
-    role.includes('incharge') ||
-    role.includes('manager') ||
-    desig.includes('marketing') ||
-    desig.includes('officer') ||
-    desig.includes('executive') ||
-    desig.includes('manager')
+    cleanName.includes('admin') ||
+    /\b(agm|director)\b/.test(cleanName)
   ) {
     return true;
   }
-  if (hasUserTarget(sp)) return true;
+  const matched = salespersons.find(
+    (sp) =>
+      [sp.name, sp.username, sp.code]
+        .some((value) => (value || '').trim().toLowerCase() === cleanName)
+  );
+  return Boolean(matched && isAdminSalesperson(matched));
+}
+
+export function isMarketingOfficer(sp?: Salesperson | null): boolean {
+  if (!sp) return false;
+  if (sp.isActive === false || (sp as any).isBlocked === true || isAdminSalesperson(sp)) return false;
+
+  const role = (sp.role || '').trim().toLowerCase();
+  const desig = (sp.designation || '').trim().toLowerCase();
+  const userType = String(sp.userType || '').trim().toLowerCase();
+  const roleAndDesignation = `${role} ${desig}`;
+
   if (
-    role === 'accountant' ||
-    role === 'showroom staff' ||
-    role === 'general user / staff' ||
-    role === 'cleaner' ||
-    role === 'peon' ||
-    role === 'office boy'
+    userType === 'user' ||
+    userType === 'factory' ||
+    sp.isInCharge === true ||
+    /\b(accountant|accounts|manager|in[\s-]?charge|factory|staff|cashier|storekeeper|approver|auditor|cleaner|peon|operator|hr)\b/.test(roleAndDesignation)
   ) {
     return false;
   }
-  return true;
+
+  if (userType === 'marketing') return true;
+
+  if (
+    /\b(marketing|representative|officer|sales|executive)\b/.test(roleAndDesignation)
+  ) {
+    return true;
+  }
+  return hasUserTarget(sp);
 }
 
 export function getUserBranch(

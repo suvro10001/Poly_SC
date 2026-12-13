@@ -6,8 +6,6 @@
  */
 
 
-import { exportHtmlStringToStyledExcel } from './excelPrintHelper';
-
 export interface PrinterConfigOptions {
   orientation?: 'portrait' | 'landscape';
   paperPreset?: 'auto' | 'pad_5.5x8.5' | 'bill_7.2x10' | 'a4' | 'letter';
@@ -146,6 +144,10 @@ export function autoConfigurePrintStyles(
   const transformCss = `translate(${offsetXmm}mm, ${offsetYmm}mm) scale(${scale})`;
 
   const effectiveMarginsMm = documentType === 'slip_pad' ? 0 : marginsMm;
+  const pageBreakBehavior =
+    documentType === 'bill' || documentType === 'challan' ? 'avoid' : 'auto';
+  const breakBehavior =
+    documentType === 'bill' || documentType === 'challan' ? 'avoid-page' : 'auto';
 
   existingStyle.textContent = `
     @page {
@@ -350,8 +352,12 @@ export function autoConfigurePrintStyles(
         transform: ${offsetXmm !== 0 || offsetYmm !== 0 || scale !== 1 ? transformCss : 'none'} !important;
         box-shadow: none !important;
         border: none !important;
-        page-break-inside: auto !important;
-        break-inside: auto !important;
+        page-break-before: ${pageBreakBehavior} !important;
+        page-break-after: ${pageBreakBehavior} !important;
+        page-break-inside: ${pageBreakBehavior} !important;
+        break-before: ${breakBehavior} !important;
+        break-after: ${breakBehavior} !important;
+        break-inside: ${breakBehavior} !important;
         overflow: visible !important;
       }
 
@@ -447,13 +453,9 @@ export function triggerAutoConfiguredPrint(
 }
 
 /**
- * Clean isolated iframe printing utility.
- * Exports matching Excel file and injects only the requested HTML document into an isolated hidden iframe
- * and invokes its print dialog, ensuring zero bleeding or clutter from the main page.
+ * Prints only the requested HTML document from an isolated hidden iframe.
  */
 export function printHtmlViaIframe(title: string, bodyHtml: string): void {
-  void exportHtmlStringToStyledExcel(title, bodyHtml).catch(() => {});
-
   const existing = document.getElementById('polycables-print-iframe');
   if (existing) {
     existing.remove();
