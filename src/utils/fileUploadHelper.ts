@@ -36,7 +36,7 @@ export const compressImageIfNeeded = (
           width = maxWidth;
         } else {
           width = Math.round((width * maxHeight) / height);
-          height = maxHeight;
+          maxHeight = height;
         }
       }
 

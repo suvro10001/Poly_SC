@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useChallan } from '../context/ChallanContext';
 import { Invoice } from '../types';
-import { matchesItemSearch } from '../utils/searchHelper';
 import {
   Receipt,
   Search,
@@ -40,7 +39,7 @@ export const InvoiceDirectory: React.FC<InvoiceDirectoryProps> = ({
         inv.invoiceNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
         inv.challanNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
         inv.clientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        inv.items.some(it => matchesItemSearch(it, searchQuery));
+        inv.items.some(it => it.name.toLowerCase().includes(searchQuery.toLowerCase()));
 
       let matchesPayment = true;
       if (paymentFilter === 'Paid') matchesPayment = inv.paymentStatus === 'Paid';

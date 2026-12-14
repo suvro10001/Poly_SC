@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Party, Salesperson } from '../types';
 import { 
   X, Send, Phone, MessageSquare, Check, FileSpreadsheet, Copy, Smartphone, 
@@ -92,18 +92,6 @@ export const WhatsAppSenderModal: React.FC<WhatsAppSenderModalProps> = ({
   });
   const [partySearchTerm, setPartySearchTerm] = useState<string>('');
   const [showPartyDropdown, setShowPartyDropdown] = useState<boolean>(false);
-  const [partyHighlightIdx, setPartyHighlightIdx] = useState<number>(0);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setPartyHighlightIdx(0);
-  }, [partySearchTerm, showPartyDropdown]);
-
-  useEffect(() => {
-    if (!showPartyDropdown || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-wa-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, showPartyDropdown]);
 
   useEffect(() => {
     // Ensure permanent connection flag is retained
@@ -636,54 +624,20 @@ export const WhatsAppSenderModal: React.FC<WhatsAppSenderModalProps> = ({
                       <input
                         type="text"
                         value={partySearchTerm}
-                        onChange={(e) => {
-                          setPartySearchTerm(e.target.value);
-                          setPartyHighlightIdx(0);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                            }
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                            }
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
-                              if (chosen) handleSelectPartyFromDirectory(chosen);
-                            }
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setShowPartyDropdown(false);
-                          }
-                        }}
+                        onChange={(e) => setPartySearchTerm(e.target.value)}
                         placeholder="Search party by name or phone..."
                         className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-md text-xs text-slate-900 focus:outline-none focus:border-blue-500"
                       />
                     </div>
-                    <div ref={partyDropdownRef} className="max-h-36 overflow-y-auto space-y-1">
+                    <div className="max-h-36 overflow-y-auto space-y-1">
                       {filteredParties.length === 0 ? (
                         <div className="text-[11px] text-slate-400 text-center py-2">No matching party found</div>
                       ) : (
                         filteredParties.map((p, idx) => (
                           <div
                             key={p.id ? `${p.id}-${idx}` : `party-${idx}`}
-                            data-wa-party-highlighted={idx === partyHighlightIdx ? 'true' : 'false'}
-                            onMouseEnter={() => setPartyHighlightIdx(idx)}
                             onClick={() => handleSelectPartyFromDirectory(p)}
-                            className={`p-1.5 rounded text-xs flex items-center justify-between cursor-pointer border transition-colors ${
-                              idx === partyHighlightIdx
-                                ? 'bg-blue-100 border-blue-400 text-blue-950 font-bold'
-                                : 'hover:bg-blue-50 border-transparent hover:border-blue-200'
-                            }`}
+                            className="p-1.5 hover:bg-blue-50 rounded text-xs flex items-center justify-between cursor-pointer border border-transparent hover:border-blue-200"
                           >
                             <div className="font-semibold text-slate-800 truncate">{p.name}</div>
                             <div className="font-mono text-[11px] text-blue-600 font-bold shrink-0 ml-2">

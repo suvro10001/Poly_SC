@@ -36,7 +36,7 @@ import { PolyCablesBanner } from './PolyCablesBanner';
 import { PrinterAutoConfigModal } from './PrinterAutoConfigModal';
 import { MnemonicLabel } from './MnemonicLabel';
 import { ColorExchangeManager } from './ColorExchangeManager';
-import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { checkCanTakeEntry } from '../utils/cloudConnection';
 import { recordDeletedEntityId, getGlobalDeletedIds } from '../utils/deletedTracker';
@@ -381,33 +381,11 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
 
   // Ref Challan Dropdown Search State
   const [showRefChallanDropdown, setShowRefChallanDropdown] = useState(false);
-  const [refChallanHighlightIdx, setRefChallanHighlightIdx] = useState(0);
 
   // Item Search Dropdown State in Table
   const [activeItemDropdownIdx, setActiveItemDropdownIdx] = useState<number | null>(null);
   const [itemHighlightIdx, setItemHighlightIdx] = useState<number>(0);
   const qtyInputRefs = useRef<{ [key: number]: HTMLInputElement | null }>({});
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
-  const refChallanDropdownRef = useRef<HTMLDivElement>(null);
-  const itemDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showPartyDropdown || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-return-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, showPartyDropdown]);
-
-  useEffect(() => {
-    if (!showRefChallanDropdown || !refChallanDropdownRef.current) return;
-    const el = refChallanDropdownRef.current.querySelector('[data-ref-challan-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [refChallanHighlightIdx, showRefChallanDropdown]);
-
-  useEffect(() => {
-    if (activeItemDropdownIdx === null || !itemDropdownRef.current) return;
-    const el = itemDropdownRef.current.querySelector('[data-return-item-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [itemHighlightIdx, activeItemDropdownIdx]);
 
   // Bill & Challan Item Search Modal State
   const [showBillChallanSearchModal, setShowBillChallanSearchModal] = useState(false);
@@ -594,7 +572,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
       const q = searchDocQuery.trim();
       result = result.filter((item) => {
         const extraText = `${item.docNo} ${item.partyName} ${item.docDate} ${formatDateDDMMYY(item.docDate)} ${item.salesmanCode || ''} ${item.salespersonName || ''}`;
-        return matchesItemSearch(item, q, extraText);
+        return matchesFlexibleSearch(`${item.itemName} ${item.sizeSpec || ''}`, q, extraText);
       });
     }
 
@@ -719,7 +697,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
     return items
       .filter((i) => {
         if (i.isActive === false) return false;
-        return matchesItemSearch(i, activeLineQuery);
+        return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, activeLineQuery, `${i.category || ''} ${i.code || ''}`);
       })
       .slice(0, 50);
   }, [items, activeItemDropdownIdx, activeLineQuery]);
@@ -1471,7 +1449,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
       if (historyTypeFilter !== 'all' && r.returnType !== historyTypeFilter) return false;
       if (!historySearch.trim()) return true;
       const term = historySearch.toLowerCase().trim();
-      const matchItems = (r.lines || []).some((l) => matchesItemSearch(l, term));
+      const matchItems = (r.lines || []).some((l) => matchesFlexibleSearch(l.itemName || '', term));
       return (
         r.returnNo.toLowerCase().includes(term) ||
         (r.partyName && r.partyName.toLowerCase().includes(term)) ||
@@ -1690,25 +1668,14 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                          }
+                          setShowPartyDropdown(true);
+                          setPartyHighlightIdx((prev) => (prev + 1) % Math.max(1, filteredParties.length));
                         } else if (e.key === 'ArrowUp') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                          }
+                          setShowPartyDropdown(true);
+                          setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % Math.max(1, filteredParties.length));
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
-                          e.stopPropagation();
                           if (showPartyDropdown && filteredParties.length > 0) {
                             const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
                             setPartyName(chosen.name);
@@ -1728,10 +1695,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
 
                     {/* Party Autocomplete Dropdown */}
                     {showPartyDropdown && returnType === 'party_return' && (
-                      <div
-                        ref={partyDropdownRef}
-                        className="absolute z-50 left-5 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl divide-y divide-slate-100 no-print"
-                      >
+                      <div className="absolute z-50 left-5 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl divide-y divide-slate-100 no-print">
                         <div className="p-1.5 bg-slate-100 text-[10px] font-bold text-slate-600 uppercase flex justify-between items-center sticky top-0 z-10">
                           <span>Select Customer / Party ({filteredParties.length})</span>
                           <button
@@ -1750,7 +1714,6 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                           filteredParties.map((p, pIdx) => (
                             <div
                               key={p.id ? `${p.id}-${pIdx}` : `party-${pIdx}`}
-                              data-return-party-highlighted={pIdx === partyHighlightIdx ? 'true' : 'false'}
                               onMouseEnter={() => setPartyHighlightIdx(pIdx)}
                               onClick={() => {
                                 setPartyName(p.name);
@@ -1872,52 +1835,15 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                       onChange={(e) => {
                         setChallanNo(e.target.value);
                         setShowRefChallanDropdown(true);
-                        setRefChallanHighlightIdx(0);
                       }}
-                      onFocus={() => {
-                        setShowRefChallanDropdown(true);
-                        setRefChallanHighlightIdx(0);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowDown') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (!showRefChallanDropdown) {
-                            setShowRefChallanDropdown(true);
-                            setRefChallanHighlightIdx(0);
-                          } else if (filteredRefDocs.length > 0) {
-                            setRefChallanHighlightIdx((prev) => (prev + 1) % filteredRefDocs.length);
-                          }
-                        } else if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (!showRefChallanDropdown) {
-                            setShowRefChallanDropdown(true);
-                            setRefChallanHighlightIdx(0);
-                          } else if (filteredRefDocs.length > 0) {
-                            setRefChallanHighlightIdx((prev) => (prev - 1 + filteredRefDocs.length) % filteredRefDocs.length);
-                          }
-                        } else if (e.key === 'Enter') {
-                          if (showRefChallanDropdown && filteredRefDocs.length > 0) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const chosen = filteredRefDocs[refChallanHighlightIdx] || filteredRefDocs[0];
-                            if (chosen) handleSelectRefDoc(chosen);
-                          }
-                        } else if (e.key === 'Escape') {
-                          setShowRefChallanDropdown(false);
-                        }
-                      }}
+                      onFocus={() => setShowRefChallanDropdown(true)}
                       placeholder="Doc #"
                       className="font-semibold w-full text-center border-b border-dotted border-black pb-0 bg-transparent focus:bg-white focus:outline-none text-xs"
                     />
                     {showRefChallanDropdown && filteredRefDocs.length > 0 && (
-                      <div
-                        ref={refChallanDropdownRef}
-                        className="absolute left-0 top-full mt-1 w-64 max-h-52 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                      >
-                        <div className="p-1.5 bg-slate-100 font-bold text-[10px] text-slate-600 uppercase flex justify-between items-center sticky top-0 z-10">
-                          <span>Past Bills &amp; Challans</span>
+                      <div className="absolute left-0 top-full mt-1 w-64 max-h-52 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
+                        <div className="p-1.5 bg-slate-100 font-bold text-[10px] text-slate-600 uppercase flex justify-between items-center">
+                          <span>Past Bills & Challans</span>
                           <button
                             type="button"
                             onClick={() => setShowRefChallanDropdown(false)}
@@ -1926,35 +1852,23 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                             ✕
                           </button>
                         </div>
-                        {filteredRefDocs.map((doc, rIdx) => {
-                          const isHighlighted = rIdx === refChallanHighlightIdx;
-                          return (
-                            <div
-                              key={`${doc.type}-${doc.id}`}
-                              data-ref-challan-highlighted={isHighlighted ? 'true' : 'false'}
-                              onMouseEnter={() => setRefChallanHighlightIdx(rIdx)}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                handleSelectRefDoc(doc);
-                              }}
-                              className={`p-1.5 cursor-pointer transition-colors ${
-                                isHighlighted
-                                  ? 'bg-indigo-100 text-indigo-950 font-bold border-l-4 border-indigo-600'
-                                  : 'hover:bg-indigo-50'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-bold text-slate-900">
-                                  {doc.type === 'bill' ? 'Bill #' : 'Challan #'}{doc.docNo}
-                                </span>
-                                <span className="text-[10px] text-slate-500 font-mono">
-                                  {formatDateDDMMYY(doc.date)}
-                                </span>
-                              </div>
-                              <div className="text-[10px] text-slate-600 truncate">{doc.partyName}</div>
+                        {filteredRefDocs.map((doc) => (
+                          <div
+                            key={`${doc.type}-${doc.id}`}
+                            onClick={() => handleSelectRefDoc(doc)}
+                            className="p-1.5 hover:bg-indigo-50 cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-slate-900">
+                                {doc.type === 'bill' ? 'Bill #' : 'Challan #'}{doc.docNo}
+                              </span>
+                              <span className="text-[10px] text-slate-500 font-mono">
+                                {formatDateDDMMYY(doc.date)}
+                              </span>
                             </div>
-                          );
-                        })}
+                            <div className="text-[10px] text-slate-600 truncate">{doc.partyName}</div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -2066,7 +1980,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                     const rawFilteredItems = items.filter((i) => {
                       if (i.isActive === false) return false;
                       if (!rawQuery) return true;
-                      return matchesItemSearch(i, rawQuery);
+                      return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, rawQuery, `${i.category || ''} ${i.code || ''}`);
                     });
                     const groupedFilteredItems = groupItemsByCategoryOrder(rawFilteredItems, categoryOrder);
                     const filteredItems = groupedFilteredItems.orderedItems;
@@ -2103,30 +2017,22 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'ArrowDown') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (activeItemDropdownIdx !== idx) {
-                                    setActiveItemDropdownIdx(idx);
-                                    setItemHighlightIdx(0);
-                                  } else if (filteredItems.length > 0) {
+                                  if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     setItemHighlightIdx((prev) => (prev + 1) % filteredItems.length);
                                   }
                                 } else if (e.key === 'ArrowUp') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (activeItemDropdownIdx !== idx) {
-                                    setActiveItemDropdownIdx(idx);
-                                    setItemHighlightIdx(0);
-                                  } else if (filteredItems.length > 0) {
+                                  if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     setItemHighlightIdx((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
                                   }
                                 } else if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
                                   if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     const selected = filteredItems[itemHighlightIdx] || filteredItems[0];
                                     handleSelectItemForLine(idx, selected);
                                   } else {
+                                    e.preventDefault();
                                     const qtyInput = qtyInputRefs.current[idx];
                                     if (qtyInput) {
                                       qtyInput.focus();
@@ -2177,10 +2083,7 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
 
                           {/* Searchable Autocomplete Dropdown */}
                           {activeItemDropdownIdx === idx && (
-                            <div
-                              ref={itemDropdownRef}
-                              className="absolute left-0 top-full mt-1 w-72 sm:w-96 max-w-[calc(100vw-2.5rem)] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                            >
+                            <div className="absolute left-0 top-full mt-1 w-72 sm:w-96 max-w-[calc(100vw-2.5rem)] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
                               <div className="py-1 px-2.5 bg-slate-100 font-bold text-[10px] text-slate-600 uppercase flex justify-between items-center border-b border-slate-200 sticky top-0 z-10">
                                 <span>Select Product Item ({filteredItems.length} found)</span>
                                 <button
@@ -2210,7 +2113,6 @@ export const ReturnsManager: React.FC<ReturnsManagerProps> = ({
                                       return (
                                         <div
                                           key={item.id || itemIdx}
-                                          data-return-item-highlighted={isHighlighted ? 'true' : 'false'}
                                           onMouseDown={(e) => {
                                             e.preventDefault();
                                             handleSelectItemForLine(idx, item);

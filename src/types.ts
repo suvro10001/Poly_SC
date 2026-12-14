@@ -742,7 +742,6 @@ export interface ConveyanceEntry {
   salespersonId: string;
   salespersonName: string;
   salesmanCode?: string;
-  officerDesignation?: string;
   branchId?: string;
   branchName?: string;
   fromLocation: string;
@@ -752,9 +751,6 @@ export interface ConveyanceEntry {
   journeyRows?: ConveyanceJourneyLeg[]; // Multi-leg journeys for printed conveyance paper
   dailyAllowanceType: DailyAllowanceType;
   dailyAllowanceAmount: number; // daily allowance amount
-  breakfastAmount?: number;
-  lunchAmount?: number;
-  dinnerAmount?: number;
   hasHotelBill?: boolean;
   hotelName?: string;
   hotelAmount?: number;
@@ -1073,11 +1069,6 @@ export interface BackupDataPackage {
   version: string;
   backupDate: string;
   backupType?: string;
-  isDateRangeBackup?: boolean;
-  dateRange?: {
-    startDate: string;
-    endDate: string;
-  };
   appTitle?: string;
   appName?: string;
   exportedAt?: string;

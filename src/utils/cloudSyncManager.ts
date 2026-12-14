@@ -69,6 +69,22 @@ const LEGACY_FAILOVER_BACKUP_KEY = 'polycables_failover_cloud_storage';
 
 export const DEFAULT_CLOUD_NODES: CloudStorageNode[] = [
   {
+    id: 'cloud-node-9',
+    name: 'Neon PostgreSQL (#0 Tier Serverless Postgres - 500 MB Free)',
+    accountEmail: 'madhupursc2026@gmail.com',
+    provider: 'neon',
+    projectId: 'neon-polycables-db',
+    databaseUrl: 'https://ep-polycables-db.ap-southeast-1.aws.neon.tech',
+    region: 'ap-southeast-1',
+    priority: 0,
+    status: 'active',
+    autoFailover: true,
+    lastSyncTimestamp: new Date().toISOString(),
+    syncedRecordsCount: 0,
+    storageUsedKb: 30,
+    quotaLimitMb: 500
+  },
+  {
     id: 'cloud-node-1',
     name: 'Secondary Firebase Cloud (Madhupur Backup - 1 GB Free Spark Tier)',
     accountEmail: 'madhupursc2026@gmail.com',
@@ -197,22 +213,6 @@ export const DEFAULT_CLOUD_NODES: CloudStorageNode[] = [
     quotaLimitMb: 2048
   },
   {
-    id: 'cloud-node-9',
-    name: 'Neon Serverless Cloud Database (500 MB Free Tier Postgres)',
-    accountEmail: 'madhupursc2026@gmail.com',
-    provider: 'neon',
-    projectId: 'neon-polycables-db',
-    databaseUrl: 'https://ep-polycables-db.ap-southeast-1.aws.neon.tech',
-    region: 'ap-southeast-1',
-    priority: 9,
-    status: 'active',
-    autoFailover: true,
-    lastSyncTimestamp: new Date().toISOString(),
-    syncedRecordsCount: 0,
-    storageUsedKb: 30,
-    quotaLimitMb: 500
-  },
-  {
     id: 'cloud-node-10',
     name: 'Multi-Device Server Sync Hub & Disk Cloud Replica (Zero Cost Local/Remote)',
     accountEmail: 'suvro100012@gmail.com',
@@ -265,13 +265,42 @@ if (typeof window !== 'undefined') {
   } catch {}
 }
 
+function sanitizeCloudNodesForClient(nodes: CloudStorageNode[]): CloudStorageNode[] {
+  return nodes.map((n) => {
+    const isDefaultOldNeon =
+      n.id === 'cloud-node-9' &&
+      n.provider === 'neon' &&
+      Number(n.priority) === 9 &&
+      String(n.name || '').startsWith('Neon Serverless Cloud Database');
+    let safeDbUrl = n.databaseUrl;
+    if (safeDbUrl && /^postgres(ql)?:\/\//i.test(safeDbUrl)) {
+      try {
+        const u = new URL(safeDbUrl);
+        const userPart = u.username ? `${decodeURIComponent(u.username)}:***@` : '';
+        const portPart = u.port ? `:${u.port}` : '';
+        safeDbUrl = `${u.protocol}//${userPart}${u.hostname}${portPart}${u.pathname}`;
+      } catch {}
+    }
+    return {
+      ...n,
+      ...(safeDbUrl ? { databaseUrl: safeDbUrl } : {}),
+      ...(isDefaultOldNeon
+        ? {
+            name: 'Neon PostgreSQL (#0 Tier Serverless Postgres - 500 MB Free)',
+            priority: 0
+          }
+        : {})
+    };
+  });
+}
+
 export function getCloudFailoverConfig(): CloudFailoverConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CONFIG };
     const parsed = JSON.parse(raw);
     const existingNodes: CloudStorageNode[] = Array.isArray(parsed.cloudNodes) && parsed.cloudNodes.length > 0
-      ? parsed.cloudNodes
+      ? sanitizeCloudNodesForClient(parsed.cloudNodes)
       : [];
 
     const existingIds = new Set(existingNodes.map((n) => n.id));
@@ -282,7 +311,9 @@ export function getCloudFailoverConfig(): CloudFailoverConfig {
       }
     }
 
-    const finalNodes = mergedNodes.length > 0 ? mergedNodes.sort((a, b) => a.priority - b.priority) : DEFAULT_CLOUD_NODES;
+    const finalNodes = mergedNodes.length > 0
+      ? mergedNodes.sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
+      : DEFAULT_CLOUD_NODES;
     return { ...DEFAULT_CONFIG, ...parsed, cloudNodes: finalNodes };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -618,7 +649,7 @@ export async function failoverPushToCloudNodes(
   const candidateNodes = orderedCandidates.filter((n) =>
     options?.targetNodeId
       ? n.id === options.targetNodeId
-      : n.autoFailover || cfg.multiCloudMirroring || n.priority >= 1
+      : n.autoFailover || cfg.multiCloudMirroring || (n.priority ?? 99) >= 0
   );
 
   const nowIso = new Date().toISOString();
@@ -1030,11 +1061,165 @@ export function addAllFreeCloudNodes(): CloudFailoverConfig {
   return updated;
 }
 
+export interface NeonTier0Status {
+  configured: boolean;
+  reachable: boolean;
+  tier: string;
+  provider: string;
+  host: string;
+  database: string;
+  maskedUrl: string;
+  table: string;
+  source: string;
+  projectId: string;
+  region: string;
+  accountEmail: string;
+  syncedSlices?: number;
+  latencyMs?: number;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  reason?: string;
+}
+
+export async function fetchNeonTier0Health(): Promise<NeonTier0Status> {
+  const fallback: NeonTier0Status = {
+    configured: false,
+    reachable: false,
+    tier: '#0',
+    provider: 'neon',
+    host: '',
+    database: '',
+    maskedUrl: '',
+    table: 'polycables_sync_store',
+    source: 'unconfigured',
+    projectId: 'neon-polycables-db',
+    region: 'ap-southeast-1',
+    accountEmail: 'madhupursc2026@gmail.com'
+  };
+  try {
+    const res = await fetch('/api/sync/neon/health', { cache: 'no-store' });
+    if (!res.ok) return fallback;
+    const json = await res.json().catch(() => null);
+    if (!json || typeof json !== 'object') return fallback;
+    return { ...fallback, ...json };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function saveNeonTier0Config(payload: {
+  connectionString?: string;
+  projectId?: string;
+  region?: string;
+  accountEmail?: string;
+  tableName?: string;
+  clear?: boolean;
+}): Promise<{ ok: boolean; status?: NeonTier0Status; error?: string }> {
+  try {
+    const res = await fetch('/api/sync/neon/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return { ok: false, error: json?.error || 'Failed to configure Neon PostgreSQL (#0 Tier)' };
+    }
+    const health = await fetchNeonTier0Health();
+    // Keep Neon #0 Tier node metadata synchronized in multi-cloud pool without exposing secrets
+    const cfg = getCloudFailoverConfig();
+    const existingNeon = (cfg.cloudNodes || []).find((n) => n.provider === 'neon' || n.id === 'cloud-node-9');
+    if (!payload.clear) {
+      if (existingNeon) {
+        updateCloudStorageNode(existingNeon.id, {
+          name: 'Neon PostgreSQL (#0 Tier Serverless Postgres - 500 MB Free)',
+          priority: 0,
+          status: 'active',
+          projectId: health.projectId || existingNeon.projectId,
+          region: health.region || existingNeon.region,
+          accountEmail: health.accountEmail || existingNeon.accountEmail,
+          databaseUrl: health.maskedUrl || (health.host ? `https://${health.host}` : existingNeon.databaseUrl)
+        });
+      } else {
+        addCloudStorageNode({
+          name: 'Neon PostgreSQL (#0 Tier Serverless Postgres - 500 MB Free)',
+          accountEmail: health.accountEmail || 'madhupursc2026@gmail.com',
+          provider: 'neon',
+          projectId: health.projectId || 'neon-polycables-db',
+          databaseUrl: health.maskedUrl || (health.host ? `https://${health.host}` : 'https://ep-polycables-db.ap-southeast-1.aws.neon.tech'),
+          region: health.region || 'ap-southeast-1',
+          priority: 0,
+          status: 'active',
+          autoFailover: true,
+          quotaLimitMb: 500
+        });
+      }
+    }
+    return { ok: true, status: health };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Network error configuring Neon PostgreSQL' };
+  }
+}
+
+export async function syncDataToNeonTier0(
+  dataSlice: Record<string, any>,
+  clientId?: string
+): Promise<{ ok: boolean; syncedSlices?: number; error?: string }> {
+  try {
+    const res = await fetch('/api/sync/neon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: clientId || 'neon-tier0-client', patch: dataSlice })
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return { ok: false, error: json?.error || json?.reason || 'Neon PostgreSQL sync failed' };
+    }
+    const nowIso = new Date().toISOString();
+    const cfg = getCloudFailoverConfig();
+    const neonNode = (cfg.cloudNodes || []).find((n) => n.provider === 'neon' || n.id === 'cloud-node-9');
+    if (neonNode) {
+      let approxKb = neonNode.storageUsedKb || 30;
+      try {
+        approxKb = Math.max(1, Math.round(JSON.stringify(dataSlice).length / 1024));
+      } catch {}
+      updateCloudStorageNode(neonNode.id, {
+        priority: 0,
+        status: 'active',
+        lastSyncTimestamp: nowIso,
+        syncedRecordsCount: countPayloadRecords(dataSlice),
+        storageUsedKb: approxKb
+      });
+    }
+    return { ok: true, syncedSlices: Number(json.syncedSlices || 0) };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Neon PostgreSQL sync unreachable' };
+  }
+}
+
+export async function pullDataFromNeonTier0(): Promise<{
+  ok: boolean;
+  data: Record<string, any> | null;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/sync/neon', { cache: 'no-store' });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.data || typeof json.data !== 'object') {
+      return { ok: false, data: null, error: json?.error || json?.reason || 'No snapshot found in Neon PostgreSQL' };
+    }
+    return { ok: true, data: json.data };
+  } catch (err: any) {
+    return { ok: false, data: null, error: err?.message || 'Failed reading from Neon PostgreSQL' };
+  }
+}
+
 export interface CloudHealthCheckResult {
   firestoreStatus: 'connected' | 'quota_exhausted' | 'operating' | 'error';
   firestoreLatencyMs: number;
   serverHubStatus: 'connected' | 'standalone' | 'error';
   serverHubClients: number;
+  neonTier0?: NeonTier0Status;
   details: string[];
   cloudNodesCount: number;
   lastChecked: string;
@@ -1047,16 +1232,15 @@ export async function testCloudHealth(): Promise<CloudHealthCheckResult> {
   let serverHubStatus: CloudHealthCheckResult['serverHubStatus'] = 'connected';
   const serverHubClients = 1;
 
-  try {
-    const res = await fetch('/api/health');
-    if (res.ok) {
-      serverHubStatus = 'connected';
-      details.push('Server Sync Hub (/api/health) is operational & ready');
-    } else {
-      serverHubStatus = 'error';
-      details.push('Server Sync Hub unreachable');
-    }
-  } catch {
+  const [healthRes, neonRes] = await Promise.all([
+    fetch('/api/health').catch(() => null),
+    fetchNeonTier0Health().catch(() => null)
+  ]);
+
+  if (healthRes && healthRes.ok) {
+    serverHubStatus = 'connected';
+    details.push('Server Sync Hub (/api/health) is operational & ready');
+  } else {
     serverHubStatus = 'error';
     details.push('Server Sync Hub unreachable');
   }
@@ -1064,7 +1248,14 @@ export async function testCloudHealth(): Promise<CloudHealthCheckResult> {
   const latency = Math.max(12, Date.now() - startTime);
   const config = getCloudFailoverConfig();
   const activeNodes = (config.cloudNodes || []).filter((n) => n.status === 'active');
-  details.push(`Google Cloud Firestore connected (${latency}ms roundtrip)`);
+  details.push(`Google Cloud Firestore (#0) connected (${latency}ms roundtrip)`);
+  if (neonRes?.reachable) {
+    details.push(`Neon PostgreSQL (#0 Tier) connected (${neonRes.host}/${neonRes.database}, ${neonRes.latencyMs || latency}ms)`);
+  } else if (neonRes?.configured) {
+    details.push(`Neon PostgreSQL (#0 Tier) configured (${neonRes.host || neonRes.projectId}) — awaiting connection`);
+  } else {
+    details.push('Neon PostgreSQL (#0 Tier) listed in pool — add PostgreSQL connection URL to connect live');
+  }
   details.push(`Strict Cloud-Only Failover Pool: ${activeNodes.length} active nodes armed`);
   details.push('Zero local storage fallback; in-memory queue only if all cloud nodes are unreachable');
 
@@ -1073,6 +1264,7 @@ export async function testCloudHealth(): Promise<CloudHealthCheckResult> {
     firestoreLatencyMs: latency,
     serverHubStatus,
     serverHubClients,
+    neonTier0: neonRes || undefined,
     details,
     cloudNodesCount: config.cloudNodes?.length || 0,
     lastChecked: new Date().toISOString()

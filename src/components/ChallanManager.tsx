@@ -47,7 +47,6 @@ import { ColorQuantityModal, ColorBreakdownData } from './ColorQuantityModal';
 import { isColorApplicableCable, getCategoryBadgeStyle, getAllCategories } from '../utils/categoryHelper';
 import { groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { triggerAutoConfiguredPrint, getSavedPrinterConfig } from '../utils/printerAutoConfig';
-import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { PolyCablesBanner } from './PolyCablesBanner';
 import { MnemonicLabel } from './MnemonicLabel';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
@@ -113,7 +112,7 @@ import {
   GripVertical,
   UserCheck
 } from 'lucide-react';
-import { matchesFlexibleSearch, matchesItemSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
+import { matchesFlexibleSearch, sortItemsCategorySerialWise } from '../utils/searchHelper';
 
 // DPI conversion constant for 5.5" x 8.5" Slip Pad: 96 CSS pixels = 1 inch
 const DPI = 96;
@@ -437,8 +436,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
   // Challan Print Preview Modal & Mode State (Plain Paper, Pad Hide Logo, Pad Hide All, Slip Pad)
   const [previewingChallan, setPreviewingChallan] = useState<DeliveryChallan | null>(null);
-  const printDialogOpenRef = useRef(false);
-  const ignorePrintEscapeUntilRef = useRef(0);
 
   const challanBranch = useMemo(() => {
     // 1. If currently previewing or selected challan, respect its exact branch (and return null if 'ALL' or unspecified)
@@ -718,21 +715,9 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
     rowIndex?: number;
   }>({});
 
-  useAutoPrintOnOpen(
-    Boolean(previewingChallan),
-    () => triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan')
-  );
-
   // Handle keyboard shortcuts when Print Preview Modal is active (Enter -> Print Now, Alt+A -> Auto-Config, Esc -> Close)
   useEffect(() => {
     if (!previewingChallan) return;
-    const handleBeforePrint = () => {
-      printDialogOpenRef.current = true;
-    };
-    const handleAfterPrint = () => {
-      printDialogOpenRef.current = false;
-      ignorePrintEscapeUntilRef.current = Date.now() + 1000;
-    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
@@ -741,19 +726,12 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
         e.preventDefault();
         triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan');
       } else if (e.key === 'Escape') {
-        if (printDialogOpenRef.current || Date.now() < ignorePrintEscapeUntilRef.current) return;
         e.preventDefault();
         setPreviewingChallan(null);
       }
     };
-    window.addEventListener('beforeprint', handleBeforePrint);
-    window.addEventListener('afterprint', handleAfterPrint);
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewingChallan, challanPadHeaderMode]);
 
   // Close quick print menu when clicking/touching outside or pressing Escape
@@ -895,20 +873,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
   const remarksInputRef = useRef<HTMLInputElement>(null);
   const saveChallanBtnRef = useRef<HTMLButtonElement>(null);
   const saveAndNewBtnRef = useRef<HTMLButtonElement>(null);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
-  const itemDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showPartyDropdown || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-challan-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, showPartyDropdown]);
-
-  useEffect(() => {
-    if (activeItemDropdownIdx === null || !itemDropdownRef.current) return;
-    const el = itemDropdownRef.current.querySelector('[data-challan-item-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [itemHighlightIdx, activeItemDropdownIdx]);
 
   // Auto-focus first date in order line when opening Create Delivery Challan
   useEffect(() => {
@@ -1050,19 +1014,9 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
   // Party Selection Handler
   const handleSelectParty = (p: Party) => {
-    const partyBranch =
-      effectiveBranches.find(
-        (branch) =>
-          branch.id === selectedBranchId &&
-          partyMatchesBranch(p, branch.id, effectiveBranches, salespersons)
-      ) ||
-      effectiveBranches.find((branch) =>
-        partyMatchesBranch(p, branch.id, effectiveBranches, salespersons)
-      );
     setPartyName(p.name);
     setPartyAddress(p.address || '');
     setPartyPhone(p.phone || '');
-    if (partyBranch) setSelectedBranchId(partyBranch.id);
     if (p.salesmanCode) {
       setSalesmanCode(p.salesmanCode);
       const sp = salespersons.find((s) => s.code.toLowerCase() === p.salesmanCode?.toLowerCase());
@@ -1460,7 +1414,10 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
     if (autoPreviewForPrint) {
       setPreviewingChallan(newChallanRecord);
-      showToast(`Challan ${newChallanRecord.challanNo} saved! Sending to printer...`, 'success');
+      showToast(`Challan ${newChallanRecord.challanNo} saved! Opening print preview...`, 'success');
+      setTimeout(() => {
+        triggerAutoConfiguredPrint(challanPadHeaderMode === 'slip_pad' ? 'slip_pad' : 'challan');
+      }, 400);
     } else if (keepInCreateMode) {
       setActiveSubTab('create_challan');
       setTimeout(() => {
@@ -2123,7 +2080,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
       if (filterItemName.trim()) {
         const qItem = filterItemName.trim();
         const hasItem = (c.lines || []).some((l) =>
-          matchesItemSearch(l, qItem)
+          matchesFlexibleSearch(`${l.itemDescription || ''} ${l.sizeSpec || ''}`, qItem)
         );
         if (!hasItem) return false;
       }
@@ -2171,7 +2128,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
         const rem = (c.remarks || '').toLowerCase();
         const cName = (c.receivedCopyName || '').toLowerCase();
         const hasItemMatch = (c.lines || []).some((l) =>
-          matchesItemSearch(l, q)
+          matchesFlexibleSearch(`${l.itemDescription || ''} ${l.sizeSpec || ''}`, q)
         );
 
         const matches =
@@ -3293,6 +3250,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('plain');
                                         setPreviewingChallan(ch);
+                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3308,6 +3266,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('hide_logo');
                                         setPreviewingChallan(ch);
+                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3323,6 +3282,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                         setQuickPrintMenuChallanId(null);
                                         setChallanPadHeaderMode('hide_all');
                                         setPreviewingChallan(ch);
+                                        setTimeout(() => triggerAutoConfiguredPrint('challan'), 150);
                                       }}
                                       className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/10 transition-colors flex items-start space-x-2 text-white group cursor-pointer"
                                     >
@@ -3441,14 +3401,13 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
           {/* ========================================================================= */}
           {/* THE DOCUMENT PAPER / PAD CANVAS (Matching Bill page 1-to-1) */}
           {/* ========================================================================= */}
-          <div className="bill-paper-dimensions challan-print-sheet max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] font-sans transition-all relative print:rounded-none print:border-none print:shadow-none print:w-[7.2in] print:max-w-[7.2in] print:min-h-0 print:max-h-[9.85in] print:overflow-hidden print:pt-0 print:px-[0.24in] print:pb-[0.14in]">
-            {/* Top 1.5" strictly reserved for Company Logo in plain/print */}
+          <div className="bill-paper-dimensions max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] font-sans transition-all relative print:rounded-none print:border-none print:shadow-none print:w-[7.2in] print:max-w-[7.2in] print:min-h-[10in] print:pt-0 print:px-[0.28in] print:pb-[0.28in]">
+            {/* Top 1.5" strictly reserved for Company Logo */}
             <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
               <div
+                style={{ height: '1.5in', minHeight: '1.5in' }}
                 className={`flex items-center justify-center ${
-                  challanPadHeaderMode !== 'plain'
-                    ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
-                    : 'h-[1.5in] min-h-[1.5in]'
+                  challanPadHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
                 }`}
               >
                 <PolyCablesLogo size="xl" showSubtitle={false} subtitleText="" />
@@ -3478,7 +3437,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               ) : null}
 
               <div className="pt-1.5 pb-1">
-                <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs">
+                <span className="inline-block bg-slate-950 text-white text-xs sm:text-sm font-black uppercase tracking-widest px-4 py-0.5 rounded-full shadow-xs">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -3516,33 +3475,22 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                       }}
                       onKeyDown={(e) => {
                         const filtered = (isShowingAllFormParties || !partySearchQuery.trim())
-                          ? branchFilteredParties
-                          : branchFilteredParties.filter((p) => {
+                          ? parties
+                          : parties.filter((p) => {
                               const q = partySearchQuery.toLowerCase().trim();
                               const target = `${p.name} ${p.address || ''} ${p.phone || ''} ${p.salesmanCode || ''}`.toLowerCase();
                               return target.includes(q);
                             });
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filtered.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev + 1) % filtered.length);
-                          }
+                          setShowPartyDropdown(true);
+                          setPartyHighlightIdx((prev) => (prev + 1) % Math.max(1, filtered.length));
                         } else if (e.key === 'ArrowUp') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filtered.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev - 1 + filtered.length) % filtered.length);
-                          }
+                          setShowPartyDropdown(true);
+                          setPartyHighlightIdx((prev) => (prev - 1 + filtered.length) % Math.max(1, filtered.length));
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
-                          e.stopPropagation();
                           if (showPartyDropdown && filtered.length > 0) {
                             const chosen = filtered[partyHighlightIdx] || filtered[0];
                             handleSelectParty(chosen);
@@ -3565,10 +3513,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                     {/* Party Autocomplete Dropdown */}
                     {showPartyDropdown && (
-                      <div
-                        ref={partyDropdownRef}
-                        className="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl divide-y divide-slate-100 no-print"
-                      >
+                      <div className="absolute z-50 left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl divide-y divide-slate-100 no-print">
                         <div className="p-1.5 bg-slate-100 text-[10px] font-bold text-slate-600 uppercase flex justify-between items-center sticky top-0 z-10">
                           <span>Select Customer / Party ({branchFilteredParties.length})</span>
                           <button
@@ -3593,11 +3538,10 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                           return filtered.map((p, pIdx) => (
                             <div
                               key={p.id ? `${p.id}-${pIdx}` : `party-${pIdx}`}
-                              data-challan-party-highlighted={pIdx === partyHighlightIdx ? 'true' : 'false'}
                               onClick={() => handleSelectParty(p)}
                               onMouseEnter={() => setPartyHighlightIdx(pIdx)}
                               className={`p-2 cursor-pointer transition-colors flex items-center justify-between ${
-                                pIdx === partyHighlightIdx ? 'bg-emerald-50 text-emerald-950 font-bold border-l-4 border-emerald-600' : 'hover:bg-slate-50'
+                                pIdx === partyHighlightIdx ? 'bg-emerald-50 text-emerald-950 font-bold' : 'hover:bg-slate-50'
                               }`}
                             >
                               <div>
@@ -3841,7 +3785,8 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                     const matchedRaw = items.filter((i) => {
                       if (!qDesc) return true;
-                      return matchesItemSearch(i, qDesc);
+                      const fullText = `${i.name} ${i.category || ''} ${i.sizeSpec || ''} ${i.unit || ''}`.trim();
+                      return matchesFlexibleSearch(fullText, qDesc);
                     });
                     const groupedFiltered = groupItemsByCategoryOrder(matchedRaw, categoryOrderList);
                     const filteredItems = groupedFiltered.orderedItems;
@@ -3890,30 +3835,22 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'ArrowDown') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (activeItemDropdownIdx !== idx) {
-                                    setActiveItemDropdownIdx(idx);
-                                    setItemHighlightIdx(0);
-                                  } else if (filteredItems.length > 0) {
+                                  if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     setItemHighlightIdx((prev) => (prev + 1) % filteredItems.length);
                                   }
                                 } else if (e.key === 'ArrowUp') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  if (activeItemDropdownIdx !== idx) {
-                                    setActiveItemDropdownIdx(idx);
-                                    setItemHighlightIdx(0);
-                                  } else if (filteredItems.length > 0) {
+                                  if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     setItemHighlightIdx((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
                                   }
                                 } else if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
                                   if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                    e.preventDefault();
                                     const selected = filteredItems[itemHighlightIdx] || filteredItems[0];
                                     handleSelectItem(idx, selected);
                                   } else {
+                                    e.preventDefault();
                                     const qtyInput = document.getElementById(`challan-item-qty-${idx}`) as HTMLInputElement | null;
                                     if (qtyInput && (!line.coilQty || Number(line.coilQty) <= 0)) {
                                       qtyInput.focus();
@@ -4077,10 +4014,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                           {/* Autocomplete Dropdown */}
                           {activeItemDropdownIdx === idx && (
-                            <div
-                              ref={itemDropdownRef}
-                              className="absolute left-0 top-full mt-1 w-full min-w-[250px] max-w-[calc(100vw-2.5rem)] sm:min-w-[540px] md:min-w-[620px] sm:max-w-none max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                            >
+                            <div className="absolute left-0 top-full mt-1 w-full min-w-[250px] max-w-[calc(100vw-2.5rem)] sm:min-w-[540px] md:min-w-[620px] sm:max-w-none max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
                               <div className="py-1 px-2.5 bg-slate-100 font-bold text-[10px] text-slate-600 uppercase flex justify-between items-center border-b border-slate-200 sticky top-0 z-10">
                                 <div className="flex items-center gap-1.5">
                                   <span>Select Product Item ({filteredItems.length} found)</span>
@@ -4135,7 +4069,6 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                                       return (
                                         <div
                                           key={item.id || itemIdx}
-                                          data-challan-item-highlighted={isHighlighted ? 'true' : 'false'}
                                           onMouseDown={(e) => {
                                             e.preventDefault();
                                             handleSelectItem(idx, item);
@@ -4525,7 +4458,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
             {/* Clearance space after Challan table & In Word: min 5 lines normally, 3 lines when many items */}
             <div
-              className={`bill-clearance-spacer ${
+              className={`${
                 formLines.filter((l) => l.itemDescription?.trim() || (Number(l.coilQty) || 0) > 0).length >= 10
                   ? 'min-h-[42px] h-[42px]'
                   : 'min-h-[75px] h-[75px]'
@@ -4986,7 +4919,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
                 <p className="font-bold text-xs text-black">
                   {company.address} • Mob: {company.phone}
                 </p>
-                <div className="delivery-challan-badge challan-badge inline-block mt-1 px-3 py-0.5 bg-slate-950 text-white border-2 border-slate-950 font-black text-xs uppercase tracking-widest rounded">
+                <div className="inline-block mt-1 px-3 py-0.5 bg-white text-black border-2 border-black font-black text-xs uppercase tracking-widest rounded print:bg-transparent print:text-black print:border-black delivery-challan-badge">
                   DELIVERY CHALLAN
                 </div>
               </div>
@@ -5584,7 +5517,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               {/* STANDARD A4 / LETTER DELIVERY CHALLAN (PLAIN / HIDE LOGO / HIDE ALL) */}
               {/* ========================================================= */}
               <div
-                className="print-paper-sheet challan-print-sheet bill-paper-dimensions bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden print:border-none print:shadow-none print:overflow-hidden print:min-h-0 print:max-h-[9.85in]"
+                className="print-paper-sheet challan-print-sheet bill-paper-dimensions bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans transition-all duration-200 origin-top overflow-hidden print:border-none print:shadow-none print:overflow-visible print:max-h-none"
                 style={{
                   width: '7.2in',
                   maxWidth: '7.2in',
@@ -5595,13 +5528,12 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
               >
                   <div className="relative flex flex-col justify-between h-full overflow-hidden">
                     <div className="relative z-10 space-y-1.5">
-                      {/* Header: Top 1.5" strictly reserved for Company Logo in plain/print */}
+                      {/* Header: Top 1.5" strictly reserved for Company Logo */}
                       <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
                         <div
+                          style={{ height: '1.5in', minHeight: '1.5in' }}
                           className={`flex items-center justify-center ${
-                            challanPadHeaderMode !== 'plain'
-                              ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
-                              : 'h-[1.5in] min-h-[1.5in]'
+                            challanPadHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
                           }`}
                         >
                           <PolyCablesLogo size="xl" showSubtitle={false} subtitleText="" />
@@ -5628,7 +5560,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                         {/* Delivery Challan Badge */}
                         <div className="pt-1 pb-0.5">
-                          <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
+                          <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase print:bg-transparent print:text-black print:border-black delivery-challan-badge">
                             DELIVERY CHALLAN
                           </span>
                         </div>
@@ -5774,7 +5706,7 @@ export const ChallanManager: React.FC<ChallanManagerProps> = ({
 
                       {/* Signatures: min 5 lines normally, 3 lines when many items */}
                       <div
-                        className={`bill-clearance-spacer ${
+                        className={`${
                           (previewingChallan.lines?.length || 0) >= 10
                             ? 'min-h-[42px] h-[42px]'
                             : 'min-h-[75px] h-[75px]'

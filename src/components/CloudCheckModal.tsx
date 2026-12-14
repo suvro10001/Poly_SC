@@ -196,8 +196,8 @@ export const CloudCheckModal: React.FC<CloudCheckModalProps> = ({
             </div>
           )}
 
-          {/* 3 Cloud Layer Diagnostic Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* 4 Cloud Layer Diagnostic Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* 1. Google Cloud Firestore */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 flex flex-col justify-between">
               <div>
@@ -234,7 +234,45 @@ export const CloudCheckModal: React.FC<CloudCheckModalProps> = ({
               </div>
             </div>
 
-            {/* 2. Real-Time Server Sync Hub */}
+            {/* 2. Neon PostgreSQL (#0 Tier) */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    Neon (#0 Tier)
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      testResult?.neonTier0?.reachable
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                        : testResult?.neonTier0?.configured
+                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                        : 'bg-cyan-100 text-cyan-800 border border-cyan-300'
+                    }`}
+                  >
+                    {testResult?.neonTier0?.reachable
+                      ? '● Connected'
+                      : testResult?.neonTier0?.configured
+                      ? '● Configured'
+                      : '● #0 Tier'}
+                  </span>
+                </div>
+                <div className="font-bold text-slate-900 mt-1 flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-cyan-600" />
+                  <span>Neon PostgreSQL</span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate" title={testResult?.neonTier0?.host || 'neon-polycables-db'}>
+                  {testResult?.neonTier0?.host ? `${testResult.neonTier0.host}` : '500 MB Free Serverless Postgres'}
+                </p>
+              </div>
+              <div className="text-[10px] text-slate-600 pt-2 border-t border-slate-200 font-mono">
+                {testResult?.neonTier0?.reachable
+                  ? <>Slices: <strong className="text-emerald-700">{testResult.neonTier0.syncedSlices ?? 0}</strong></>
+                  : <>Tier: <strong className="text-cyan-700">#0 Postgres</strong></>}
+              </div>
+            </div>
+
+            {/* 3. Real-Time Server Sync Hub */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between">
@@ -264,7 +302,7 @@ export const CloudCheckModal: React.FC<CloudCheckModalProps> = ({
               </div>
             </div>
 
-            {/* 3. Free Multi-Cloud Failover Pool */}
+            {/* 4. Free Multi-Cloud Failover Pool */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between">

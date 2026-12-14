@@ -13,7 +13,6 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { Party, Salesperson, BranchLocation, AuthUser } from '../types';
-import { findCompositeDuplicateParty, formatMarketingPersonLabel } from '../utils/partyDeduplication';
 
 export interface MissingPartyImportModalProps {
   isOpen: boolean;
@@ -63,7 +62,6 @@ export const MissingPartyImportModal: React.FC<MissingPartyImportModalProps> = (
   const [newSalesmanCode, setNewSalesmanCode] = useState(salesmanCode);
   const [newSalespersonName, setNewSalespersonName] = useState(salespersonName);
   const [openingBalance, setOpeningBalance] = useState<number>(0);
-  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
 
   // Filter existing parties dynamically based on search query
   const filteredParties = useMemo(() => {
@@ -110,16 +108,6 @@ export const MissingPartyImportModal: React.FC<MissingPartyImportModalProps> = (
       createdBy: currentUser?.name || currentUser?.username || 'System'
     };
 
-    const existingDuplicate = findCompositeDuplicateParty(finalParty, parties, salespersons);
-    if (existingDuplicate) {
-      const mktLabel = formatMarketingPersonLabel(finalParty, salespersons);
-      setDuplicateWarning(
-        `Duplicate skipped: "${finalParty.name}" under Marketing Officer "${mktLabel}" already exists. Use "Select Existing" or change the Marketing Officer.`
-      );
-      return;
-    }
-
-    setDuplicateWarning(null);
     if (onCreateAndImport) {
       onCreateAndImport(finalParty, false);
     } else if (onPartyCreated) {
@@ -289,21 +277,13 @@ export const MissingPartyImportModal: React.FC<MissingPartyImportModalProps> = (
         {/* Tab 2: Create New Customer */}
         {activeTab === 'create' && (
           <div className="p-4 space-y-3 text-xs">
-            {duplicateWarning && (
-              <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 font-semibold text-xs">
-                {duplicateWarning}
-              </div>
-            )}
             <form onSubmit={handleCreateNew} className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
               <div>
                 <label className="block text-slate-700 font-bold mb-1">Customer / Party Name *</label>
                 <input
                   type="text"
                   value={newName}
-                  onChange={(e) => {
-                    setNewName(e.target.value);
-                    if (duplicateWarning) setDuplicateWarning(null);
-                  }}
+                  onChange={(e) => setNewName(e.target.value)}
                   required
                   placeholder="Enter customer name..."
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none font-semibold text-slate-800"

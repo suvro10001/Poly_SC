@@ -24,14 +24,14 @@ import {
 } from '../utils/branchAccess';
 import { Printer, Search, Calendar, Building2, Users, Landmark, Wallet, DollarSign, BarChart3, Filter, FileSpreadsheet, Download, RefreshCw, ChevronDown, ChevronRight, ChevronLeft, ArrowLeft, X, Package, ArrowUpRight, TrendingUp, Coins, Receipt, Building, PieChart, Award, Plus, Trash2, Eye, Truck, Lock, CheckCircle2, ShieldCheck, Sparkles, Check, UserCheck, RotateCcw, Clock, Layers, Edit3 } from 'lucide-react';
 import { formatDateDDMMYY, parseDateToISO, getLastDateOfYearFromDate } from '../utils/dateUtils';
-import { matchesFlexibleSearch, matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { YearlyClosingModal } from './YearlyClosingModal';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
 import { EditCollectionMrModalDialog } from './ExpenseManager';
 import { PolyCablesLogo } from './PolyCablesLogo';
 import { SalesCenterSearchFilter } from './SalesCenterSearchFilter';
-import { BankLogoBadge, getBankAndAccountShortTag, resolveFullBankName, resolveFullAccountName } from './BankAndAccountDirectory';
+import { getBankAndAccountShortTag, resolveFullBankName, resolveFullAccountName } from './BankAndAccountDirectory';
 
 import { recordDeletedEntityId, getGlobalDeletedIds, getClientSyncId } from '../utils/deletedTracker';
 import { isSameSalesCenterForDepositMatch, matchesMrTokenExact } from '../utils/mrNumberHelper';
@@ -2317,7 +2317,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
           !searchTerm ||
           matchesFlexibleSearch(party.name, searchTerm) ||
           matchesFlexibleSearch(ch.challanNo || '', searchTerm) ||
-          (ch.lines || []).some((l) => matchesItemSearch(l, searchTerm));
+          (ch.lines || []).some((l) => matchesFlexibleSearch(`${l.itemName || ''} ${l.sizeSpec || ''}`, searchTerm, `${l.itemCode || ''}`));
         return matchParty && matchDate && matchSearch;
       });
 
@@ -2464,7 +2464,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
 
       const hasMatchingItemBill = (storedBills || []).some(
         (b) => (b.header?.partyName || '').trim().toLowerCase() === i.party.name.trim().toLowerCase() &&
-          (b.lines || []).some((l) => matchesItemSearch(l, q))
+          (b.lines || []).some((l) => matchesFlexibleSearch(`${(l as any).itemDescription || l.itemName || ''} ${(l as any).sizeSpec || ''}`, q, `${l.itemCode || ''}`))
       );
 
       const hasMatchingTx = i.transactions.some((tx) =>
@@ -3285,7 +3285,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                     const q = itemSearchTerm.toLowerCase().trim();
                     const filteredItems = displayItemList.filter(i => {
                       if (!q) return true;
-                      return matchesItemSearch(i, q);
+                      return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, q, `${i.category || ''} ${i.code || ''}`);
                     });
 
                     if (filteredItems.length === 0) {
@@ -4836,7 +4836,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                         <tr key={ext.id} className="border-b border-amber-300 bg-amber-50/20">
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center font-mono">{detailedBankCollectionList.length + idx + 1}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-center font-mono">{ext.date}</td>
-                          <td className="p-1.5 border-r border-black font-bold font-mono text-slate-900"><BankLogoBadge bankName={ext.bankName} size="sm" /></td>
+                          <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black font-bold font-mono text-slate-900">{ext.bankName}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black font-semibold text-slate-900">{ext.partyName}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 border-r border-black text-slate-800">{ext.address}</td>
                           <td contentEditable={isLiveEditable} suppressContentEditableWarning={true} className="p-1.5 text-right font-bold font-mono">{ext.amount}</td>
@@ -6276,7 +6276,7 @@ export const ReportDashboard: React.FC<ReportDashboardProps> = ({
                               <tr key={ext.id} className="border-b border-slate-300">
                                 <td className="p-1.5 border-r border-black text-center font-mono">{detailedBankCollectionList.length + idx + 1}</td>
                                 <td className="p-1.5 border-r border-black text-center font-mono">{ext.date}</td>
-                                <td className="p-1.5 border-r border-black font-bold font-mono"><BankLogoBadge bankName={ext.bankName} size="sm" /></td>
+                                <td className="p-1.5 border-r border-black font-bold font-mono">{ext.bankName}</td>
                                 <td className="p-1.5 border-r border-black font-semibold">{ext.partyName}</td>
                                 <td className="p-1.5 border-r border-black">{ext.address}</td>
                                 <td className="p-1.5 text-right font-bold font-mono">{ext.amount}</td>

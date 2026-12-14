@@ -65,8 +65,7 @@ import {
 } from 'lucide-react';
 import { formatDateDDMMYY, getTodayISO, getTodayDDMMYY, parseDateToISO } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
-import { matchesFlexibleSearch, matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
-import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
+import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import {
   generateRequisitionExcelBase64,
   downloadRequisitionExcel,
@@ -85,10 +84,7 @@ import {
   isAccountsAdmin,
   isAnyAdmin,
   filterBranchesForUser,
-  filterSalespersonsByBranch,
-  partyMatchesBranch,
-  isMarketingOfficer,
-  isAdminMarketingLabel
+  filterSalespersonsByBranch
 } from '../utils/branchAccess';
 import { jsPDF } from 'jspdf';
 import { EmailSenderModal } from './EmailSenderModal';
@@ -465,7 +461,7 @@ const MARKETING_PERSONS = [
  */
 export const matchesCableItem = (item: Item, query: string): boolean => {
   if (!query || !query.trim()) return true;
-  return matchesItemSearch(item, query);
+  return matchesFlexibleSearch(item.name || '', query, `${item.sizeSpec || ''} ${item.category || ''}`);
 };
 
 /**
@@ -640,15 +636,12 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
     if (!currentUser) return 'Subrata';
     const sp = (salespersons || []).find(
       (s) =>
-        isMarketingOfficer(s) &&
-        (s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
-          s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
-          (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase())))
+        s.code?.toLowerCase() === currentUser.username?.toLowerCase() ||
+        s.name?.toLowerCase() === (currentUser.name || '').toLowerCase() ||
+        (s.name && currentUser.username && s.name.toLowerCase().includes(currentUser.username.toLowerCase()))
     );
-    if (sp?.name) return sp.name;
-    if (isSuperAdmin) return salespersons.find(isMarketingOfficer)?.name || 'Subrata';
-    return currentUser.name || currentUser.username || 'Subrata';
-  }, [currentUser, salespersons, isSuperAdmin]);
+    return sp?.name || currentUser.name || currentUser.username || 'Subrata';
+  }, [currentUser, salespersons]);
   const [categoryOrder, setCategoryOrder] = useState<string[]>(() => getAllCategories());
   useEffect(() => {
     const refreshCategories = () => setCategoryOrder(getAllCategories());
@@ -1533,7 +1526,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   // Marketing user directory names (default Subrata)
   const userDirectoryNames = useMemo(() => {
     const fromSp = salespersons
-      .filter(isMarketingOfficer)
       .map((s) => normalizeMarketingPersonName(s.name?.trim()))
       .filter((n): n is string => Boolean(n && n.length > 0));
     const unique = Array.from(new Set(fromSp));
@@ -1544,7 +1536,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   const allMarketingFilterNames = useMemo(() => {
     const set = new Set<string>();
     const addClean = (rawName?: string | null) => {
-      if (!rawName || !rawName.trim() || isAdminMarketingLabel(rawName, salespersons)) return;
+      if (!rawName || !rawName.trim()) return;
       const clean = normalizeMarketingPersonName(rawName.trim());
       if (clean) set.add(clean);
     };
@@ -2332,21 +2324,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
     );
   }, [branches]);
 
-  const requisitionPartyLoginScope = useMemo(
-    () => getUserLoginFilters(currentUser, salespersons, activeBranches),
-    [currentUser, salespersons, activeBranches]
-  );
-  const requisitionPartyScopeBranch =
-    requisitionPartyLoginScope.isRestricted &&
-    requisitionPartyLoginScope.branchId &&
-    !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchId.toLowerCase().trim())
-      ? requisitionPartyLoginScope.branchId
-      : requisitionPartyLoginScope.isRestricted &&
-          requisitionPartyLoginScope.branchName &&
-          !['all', 'all sales centers'].includes(requisitionPartyLoginScope.branchName.toLowerCase().trim())
-        ? requisitionPartyLoginScope.branchName
-        : null;
-
   const initialSalesCenter = useMemo(() => {
     const init = getUserLoginFilters(currentUser, salespersons, activeBranches);
     if (init.branchName && !init.branchName.toLowerCase().includes('polycables')) {
@@ -2470,20 +2447,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
   const [activeItemSearchRowId, setActiveItemSearchRowId] = useState<string | null>(null);
   const [itemHighlightedIndex, setItemHighlightedIndex] = useState(0);
   const itemListContainerRef = useRef<{ [rowId: string]: HTMLDivElement | null }>({});
-
-  useEffect(() => {
-    if (!partySearchOpen || !partyListContainerRef.current) return;
-    const el = partyListContainerRef.current.querySelector('[data-req-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightedIndex, partySearchOpen]);
-
-  useEffect(() => {
-    if (!activeItemSearchRowId) return;
-    const container = itemListContainerRef.current[activeItemSearchRowId];
-    if (!container) return;
-    const el = container.querySelector('[data-req-item-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [itemHighlightedIndex, activeItemSearchRowId]);
 
   // Helper to create blank requisition lines (default 5 lines: show 5 lines first, next auto add line)
   const createBlankRequisitionLines = (count = 5): RequisitionEntryLine[] => {
@@ -2892,9 +2855,10 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Party Selection Handler
   const handleSelectParty = (p: Party) => {
-    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || '');
-    setPartyName(sanitized.partyName);
-    setPartyAddress(sanitized.address);
+    const isDuplicateName = (partyNameCounts.get((p.name || '').trim().toLowerCase()) || 0) > 1;
+    const finalPartyName = isDuplicateName && p.address?.trim() ? `${p.name}, ${p.address.trim()}` : p.name;
+    setPartyName(finalPartyName);
+    setPartyAddress(p.address || '');
 
     let inChargeOrSp = (p as any).inChargeName || p.salespersonName;
     if (!inChargeOrSp && p.salesmanCode) {
@@ -4225,13 +4189,9 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       const spCode = spMatch?.code || '134';
       const spName = spMatch?.name || customReq.marketingPersonName || 'Subrata Sutradhar';
 
-      const sanitizedPartyAndAddr = sanitizeBillPartyAndAddress(
-        customReq.partyName || customReq.branchName || 'Customer',
-        customReq.partyAddress || 'Madhupur'
-      );
       const bHeader: BillHeader = {
-        partyName: sanitizedPartyAndAddr.partyName || 'Customer',
-        address: sanitizedPartyAndAddr.address || 'Madhupur',
+        partyName: customReq.partyName || customReq.branchName || 'Customer',
+        address: customReq.partyAddress || 'Madhupur',
         orderNumber: cleanBillNo,
         billNo: cleanBillNo,
         challanNo: (customReq.deliveryHistory && (customReq.deliveryHistory[0] as any)?.challanNo) || '',
@@ -4671,47 +4631,10 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
   // Combined party list with sales centers
   const allPartiesWithSalesCenters = useMemo(() => {
-    const scopedParties = requisitionPartyScopeBranch
-      ? parties.filter((party) =>
-          partyMatchesBranch(
-            party,
-            requisitionPartyScopeBranch,
-            activeBranches,
-            salespersons
-          )
-        )
-      : parties;
-    const scopedSalesCenters = requisitionPartyScopeBranch
-      ? salesCenterParties.filter((party) =>
-          partyMatchesBranch(
-            party,
-            requisitionPartyScopeBranch,
-            activeBranches,
-            salespersons
-          )
-        )
-      : salesCenterParties;
-    return [
-      ...scopedSalesCenters.filter(
-        (center) =>
-          !scopedParties.some(
-            (party) => party.name.trim().toLowerCase() === center.name.trim().toLowerCase()
-          )
-      ),
-      ...scopedParties.filter(
-        (party) =>
-          !scopedSalesCenters.some(
-            (center) => center.name.trim().toLowerCase() === party.name.trim().toLowerCase()
-          )
-      )
-    ];
-  }, [
-    parties,
-    salesCenterParties,
-    requisitionPartyScopeBranch,
-    activeBranches,
-    salespersons
-  ]);
+    const lowerPartyNames = new Set(parties.map((p) => p.name.trim().toLowerCase()));
+    const validSC = salesCenterParties.filter((sc) => !lowerPartyNames.has(sc.name.trim().toLowerCase()));
+    return [...salesCenterParties, ...parties.filter((p) => !salesCenterParties.some(sc => sc.name.trim().toLowerCase() === p.name.trim().toLowerCase()))];
+  }, [parties, salesCenterParties]);
 
   // Filtered party list
   const filteredParties = useMemo(() => {
@@ -4825,7 +4748,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <PolyCablesLogo size="xl" showSubtitle={true} subtitleText="IND. LTD." />
               </div>
               <div className="flex justify-center">
-                <span className="bg-white text-slate-950 border-2 border-slate-950 text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm requisition-slip-badge requisition-entry-badge">
+                <span className="bg-slate-950 text-white text-[11px] sm:text-xs font-black px-5 py-0.5 rounded-full uppercase tracking-wider shadow-sm">
                   REQUISITION ENTRY SLIP
                 </span>
               </div>
@@ -4949,28 +4872,14 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!partySearchOpen) {
-                            setPartySearchOpen(true);
-                            setPartyHighlightedIndex(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightedIndex((prev) => (prev + 1) % filteredParties.length);
-                          }
+                          setPartyHighlightedIndex((prev) => Math.min(prev + 1, filteredParties.length - 1));
                         } else if (e.key === 'ArrowUp') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!partySearchOpen) {
-                            setPartySearchOpen(true);
-                            setPartyHighlightedIndex(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightedIndex((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                          }
+                          setPartyHighlightedIndex((prev) => Math.max(prev - 1, 0));
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (partySearchOpen && filteredParties.length > 0) {
-                            const chosen = filteredParties[partyHighlightedIndex] || filteredParties[0];
-                            handleSelectParty(chosen);
+                          if (partySearchOpen && filteredParties[partyHighlightedIndex]) {
+                            handleSelectParty(filteredParties[partyHighlightedIndex]);
                           } else {
                             const valTrim = partyName.trim().toLowerCase();
                             const matched = allPartiesWithSalesCenters.find(
@@ -5016,7 +4925,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                               <button
                                 key={p.id ? `${p.id}-${pIdx}` : `party-${pIdx}`}
                                 type="button"
-                                data-req-party-highlighted={isHighlighted ? 'true' : 'false'}
                                 onClick={() => handleSelectParty(p)}
                                 onMouseEnter={() => setPartyHighlightedIndex(pIdx)}
                                 className={`w-full text-left px-3 py-2 flex items-center justify-between text-xs cursor-pointer transition-colors whitespace-nowrap ${
@@ -5282,24 +5190,22 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                                 onKeyDown={(e) => {
                                   if (e.key === 'ArrowDown') {
                                     e.preventDefault();
-                                    e.stopPropagation();
                                     if (isItemSearchActive && filteredItems.length > 0) {
-                                      setItemHighlightedIndex((prev) => (prev + 1) % filteredItems.length);
+                                      setItemHighlightedIndex((prev) => Math.min(prev + 1, filteredItems.length - 1));
                                     } else if (idx < lines.length - 1) {
                                       itemInputRefs.current[lines[idx + 1].id]?.focus();
                                     }
                                   } else if (e.key === 'ArrowUp') {
                                     e.preventDefault();
-                                    e.stopPropagation();
                                     if (isItemSearchActive && filteredItems.length > 0) {
-                                      setItemHighlightedIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+                                      setItemHighlightedIndex((prev) => Math.max(prev - 1, 0));
                                     } else if (idx > 0) {
                                       itemInputRefs.current[lines[idx - 1].id]?.focus();
                                     }
                                   } else if (e.key === 'Enter') {
                                     e.preventDefault();
-                                    e.stopPropagation();
                                     if (isItemSearchActive && filteredItems.length > 0) {
+                                      // If item list is showing and Enter is pressed, select first item (or highlighted item)
                                       const chosenItem = filteredItems[itemHighlightedIndex] || filteredItems[0];
                                       if (chosenItem) {
                                         handleSelectItemForLine(line.id, chosenItem);
@@ -5396,7 +5302,6 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                                           <button
                                             key={item.id ? `${item.id}-${itIdx}` : `req-item-${itIdx}`}
                                             type="button"
-                                            data-req-item-highlighted={isHighlighted ? 'true' : 'false'}
                                             onMouseDown={(e) => {
                                               e.preventDefault();
                                               handleSelectItemForLine(line.id, item);
@@ -5404,7 +5309,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                                             onClick={() => handleSelectItemForLine(line.id, item)}
                                             onMouseEnter={() => setItemHighlightedIndex(itIdx)}
                                             className={`w-full text-left p-2 flex items-center justify-between text-xs cursor-pointer transition-colors ${
-                                              isHighlighted ? 'bg-blue-100 text-blue-950 border-l-4 border-blue-600 font-bold' : 'hover:bg-slate-50 text-slate-800'
+                                              isHighlighted ? 'bg-blue-50 text-blue-900 font-semibold' : 'hover:bg-slate-50 text-slate-800'
                                             }`}
                                           >
                                             <div>
@@ -7939,8 +7844,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
       {/* MODAL FOR VIEWING PAST REQUISITION SLIP                                   */}
       {/* ========================================================================= */}
       {selectedRequisitionForView && (
-        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
+        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3">
               <h3 className="text-base font-bold text-white">Requisition {selectedRequisitionForView.reqNo}</h3>
               <button
@@ -7958,7 +7863,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 <div className="flex justify-center mb-1">
                   <PolyCablesLogo size="lg" showSubtitle={true} subtitleText="IND. LTD." />
                 </div>
-                <div className="text-[10px] font-black uppercase tracking-wider bg-white text-slate-950 border-2 border-slate-950 px-3 py-0.5 rounded-full inline-block mt-1 requisition-slip-badge">
+                <div className="text-[10px] font-black uppercase tracking-wider bg-slate-950 text-white px-3 py-0.5 rounded-full inline-block mt-1">
                   REQUISITION SLIP {reqPrintCopyType ? `• ${reqPrintCopyType}` : ''}
                 </div>
               </div>
@@ -8777,8 +8682,8 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
 
       {/* Delivery Challan View, Download & Reprint Modal (Factory -> Delivered) */}
       {previewDeliveryChallan && (
-        <div className="print-preview-modal-backdrop fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
+        <div className="fixed inset-0 z-50 bg-[#030d14]/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+          <div className="bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-[0_24px_64px_rgba(0,0,0,0.65)] text-white my-auto">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-3 no-print">
               <div className="flex items-center gap-2">
                 <Truck className="w-5 h-5 text-cyan-400" />
@@ -8831,7 +8736,7 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
                 {company?.address && (
                   <p className="text-[11px] text-slate-600">{company.address}</p>
                 )}
-                <div className="delivery-challan-badge challan-badge inline-block mt-1.5 px-4 py-0.5 rounded bg-white text-slate-950 border-2 border-slate-950 font-black text-xs uppercase tracking-widest">
+                <div className="inline-block mt-1.5 px-4 py-0.5 rounded bg-slate-950 text-white font-black text-xs uppercase tracking-widest">
                   DELIVERY CHALLAN
                 </div>
               </div>
@@ -9053,34 +8958,75 @@ export const RequisitionPage: React.FC<RequisitionPageProps> = ({
         </div>
       )}
 
-      {/* Print Specific CSS - Scoped cleanly so Entry Slip & Challan print full-width without breaking other views */}
+      {/* Print Specific CSS */}
       <style>{`
+        @page {
+          size: A4 landscape;
+          margin: 5mm;
+        }
         @media print {
-          body:has(.requisition-page-wrapper) .requisition-page-wrapper > *:not(:has(#requisition-print-slip)):not(:has(#requisition-modal-print-slip)):not(:has(#factory-delivery-challan-print)) {
+          html, body {
+            width: 100% !important;
+            height: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+          }
+          body * {
+            visibility: hidden !important;
+          }
+          .no-print, .no-print *, nav, aside, header:not(.printable-header) {
             display: none !important;
+            visibility: hidden !important;
+          }
+          .fixed.inset-0, [class*="backdrop-blur"] {
+            position: static !important;
+            inset: auto !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: transparent !important;
+            backdrop-filter: none !important;
           }
           #requisition-print-slip,
+          #requisition-print-slip *,
           #requisition-modal-print-slip,
-          #factory-delivery-challan-print {
-            position: relative !important;
-            display: block !important;
+          #requisition-modal-print-slip *,
+          #factory-delivery-challan-print,
+          #factory-delivery-challan-print * {
             visibility: visible !important;
-            width: 100% !important;
-            max-width: 100% !important;
+          }
+          #requisition-print-slip,
+          #requisition-modal-print-slip {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 142mm !important;
+            max-width: 50% !important;
             max-height: none !important;
             padding: 6mm !important;
-            margin: 0 auto !important;
+            margin: 0 !important;
             box-shadow: none !important;
             border: 1px solid #000000 !important;
-            background: #ffffff !important;
-            color: #000000 !important;
+            background: white !important;
+            color: black !important;
             font-size: 11px !important;
             transform: none !important;
           }
-          #requisition-print-slip *,
-          #requisition-modal-print-slip *,
-          #factory-delivery-challan-print * {
-            visibility: visible !important;
+          #factory-delivery-challan-print {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            max-height: none !important;
+            padding: 8mm !important;
+            margin: 0 auto !important;
+            box-shadow: none !important;
+            border: none !important;
+            background: white !important;
+            color: black !important;
+            font-size: 11px !important;
+            transform: none !important;
           }
         }
       `}</style>

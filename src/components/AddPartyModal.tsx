@@ -1,15 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { X, UserPlus, Building2, User, Phone, MapPin, DollarSign, Check } from 'lucide-react';
 import { Party, Salesperson, BranchLocation, AuthUser } from '../types';
-import { isMarketingOfficer, isUnwantedSalesCenter } from '../utils/branchAccess';
-import { findCompositeDuplicateParty, formatMarketingPersonLabel } from '../utils/partyDeduplication';
+import { isUnwantedSalesCenter } from '../utils/branchAccess';
 
 interface AddPartyModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (newParty: Party) => void;
-  parties?: Party[];
-  onDuplicateSkipped?: (info: { party: Party; existing: Party; marketingPersonLabel: string }) => void;
   salespersons?: Salesperson[];
   branches?: BranchLocation[];
   currentUser?: AuthUser | null;
@@ -22,8 +19,6 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
   isOpen,
   onClose,
   onSave,
-  parties = [],
-  onDuplicateSkipped,
   salespersons = [],
   branches = [],
   currentUser,
@@ -44,7 +39,7 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
       setName(initialPartyName || '');
       setAddress('');
       setPhone('');
-      setSelectedSpCode(salespersons.find(isMarketingOfficer)?.code || '');
+      setSelectedSpCode(salespersons[0]?.code || '');
       setSelectedBranchId(defaultBranchId || branches[0]?.id || '');
       setOpeningBalance('');
       setError('');
@@ -64,7 +59,7 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
       return;
     }
 
-    const matchedSp = salespersons.find((s) => s.code === selectedSpCode && isMarketingOfficer(s));
+    const matchedSp = salespersons.find((s) => s.code === selectedSpCode);
     const matchedBranch = branches.find((b) => b.id === selectedBranchId);
 
     const newParty: Party = {
@@ -79,16 +74,6 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
       branchName: matchedBranch?.name || defaultBranchName || undefined,
       createdBy: currentUser?.name || 'System',
     };
-
-    const existingDuplicate = findCompositeDuplicateParty(newParty, parties, salespersons);
-    if (existingDuplicate) {
-      const mktLabel = formatMarketingPersonLabel(newParty, salespersons);
-      setError(
-        `Duplicate skipped: "${newParty.name}" under Marketing Officer "${mktLabel}" already exists. Change the Party Name or select a different Marketing Officer.`
-      );
-      onDuplicateSkipped?.({ party: newParty, existing: existingDuplicate, marketingPersonLabel: mktLabel });
-      return;
-    }
 
     onSave(newParty);
   };
@@ -204,7 +189,7 @@ export const AddPartyModal: React.FC<AddPartyModalProps> = ({
                   className="w-full p-2.5 pl-9 bg-[#061520] border border-cyan-500/30 rounded-xl text-white font-semibold focus:border-cyan-400 focus:outline-none cursor-pointer"
                 >
                   <option value="">Unassigned</option>
-                  {salespersons.filter(isMarketingOfficer).map((s) => (
+                  {salespersons.map((s) => (
                     <option key={s.id || s.code} value={s.code}>
                       {s.code ? `[${s.code}] ` : ''}{s.name}
                     </option>

@@ -41,7 +41,7 @@ import {
 } from 'lucide-react';
 import { defaultCompany, defaultBranches, defaultRequisitions } from '../data/defaultData';
 import { getItemFactoryImportQty, getItemLiveStock } from '../utils/stockHelper';
-import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { matchImportedItemWithStored, ItemMatchResult } from '../utils/itemMatcher';
 import { isColorApplicableCable, getAllCategories } from '../utils/categoryHelper';
@@ -1686,7 +1686,7 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
     }
     if (!historySearch.trim()) return true;
     const term = historySearch.toLowerCase().trim();
-    const matchItems = (c.lines || []).some((l) => matchesItemSearch(l, term));
+    const matchItems = (c.lines || []).some((l) => matchesFlexibleSearch(l.itemName || '', term));
     return (
       c.challanNo.toLowerCase().includes(term) ||
       (c.branchName && c.branchName.toLowerCase().includes(term)) ||
@@ -2592,7 +2592,7 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
                   const queryVal = (lineSearchQueries[line.id] !== undefined ? lineSearchQueries[line.id] : (line.itemName || '')).trim();
                   const filteredItemOptionsRaw = items.filter((i) => {
                     if (!queryVal) return true;
-                    return matchesItemSearch(i, queryVal);
+                    return matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, queryVal, `${i.category || ''} ${i.code || ''}`);
                   });
                   const groupedItemOptions = groupItemsByCategoryOrder(filteredItemOptionsRaw, categoryOrder);
                   const filteredItemOptions = groupedItemOptions.orderedItems;
@@ -2631,7 +2631,6 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'ArrowDown') {
                                 e.preventDefault();
-                                e.stopPropagation();
                                 if (openDropdownLineId !== line.id) {
                                   setOpenDropdownLineId(line.id);
                                   setHighlightedItemIndex(0);
@@ -2640,16 +2639,11 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
                                 }
                               } else if (e.key === 'ArrowUp') {
                                 e.preventDefault();
-                                e.stopPropagation();
-                                if (openDropdownLineId !== line.id) {
-                                  setOpenDropdownLineId(line.id);
-                                  setHighlightedItemIndex(0);
-                                } else if (filteredItemOptions.length > 0) {
+                                if (openDropdownLineId === line.id && filteredItemOptions.length > 0) {
                                   setHighlightedItemIndex((prev) => (prev - 1 + filteredItemOptions.length) % filteredItemOptions.length);
                                 }
                               } else if (e.key === 'Enter') {
                                 e.preventDefault();
-                                e.stopPropagation();
                                 if (openDropdownLineId === line.id && filteredItemOptions.length > 0) {
                                   const selected = filteredItemOptions[highlightedItemIndex] || filteredItemOptions[0];
                                   if (selected) {
@@ -2671,7 +2665,6 @@ export const FactoryImportManager: React.FC<FactoryImportManagerProps> = ({
                                   }
                                 }
                               } else if (e.key === 'Escape') {
-                                e.stopPropagation();
                                 setOpenDropdownLineId(null);
                               }
                             }}

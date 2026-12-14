@@ -20,20 +20,6 @@ const argPort = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? parseInt(pro
 const isProd = process.env.NODE_ENV === "production";
 const PORT = argPort || (isProd ? (process.env.PORT ? parseInt(process.env.PORT, 10) : 3000) : 3000);
 
-// Allow LAN/cross-origin browser clients to connect directly when this instance is configured as a Local Server PC
-app.use((req, res, next) => {
-  const reqOrigin = req.headers.origin;
-  res.setHeader("Access-Control-Allow-Origin", reqOrigin ? String(reqOrigin) : "*");
-  res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, Cache-Control");
-  res.setHeader("Access-Control-Allow-Private-Network", "true");
-  if (req.method === "OPTIONS") {
-    return res.status(204).end();
-  }
-  next();
-});
-
 app.use(express.json({ limit: "100mb" }));
 
 // Mount Real-Time Multi-Device SSE & State Sync Hub
@@ -780,12 +766,6 @@ function parseTabularMatrix(rawMatrix: any[][], options?: { knownParties?: any[]
         header.challanDate = dStr;
       } else if (rowStr.toLowerCase().includes('date') || rowStr.includes('তারিখ')) {
         for (const cell of row) {
-          if (cell instanceof Date && !isNaN(cell.getTime())) {
-            const formatted = cell.toISOString().split('T')[0];
-            header.date = formatted;
-            header.challanDate = formatted;
-            break;
-          }
           const num = Number(cell);
           if (!isNaN(num) && num >= 35000 && num <= 65000) {
             const jsDate = new Date(Math.round((num - 25569) * 86400 * 1000));
@@ -1187,7 +1167,7 @@ function parsePdfText(text: string, options?: { knownParties?: any[]; knownItems
       if (m && m[1]?.trim()) header.challanNo = m[1].trim().replace(/^[:\s-]+/, '');
     }
     if (!header.date) {
-      const m = line.match(/(?:date|dated|তারিখ)[:\s]*(\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{2,4})/i);
+      const m = line.match(/(?:date|dated|তারিখ)[:\s]*(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/i);
       if (m && m[1]?.trim()) {
         header.date = m[1].trim();
         header.challanDate = m[1].trim();
@@ -1554,39 +1534,30 @@ app.post("/api/parse-bill", async (req, res) => {
       ""
     ).trim();
 
-    // 1. Pre-extract compact tabular text & fallback matrix from spreadsheets
+    // 1. Pre-extract text/matrix from spreadsheets as context & backup
     let sheetTextContent = "";
     let extractedSpreadsheetData: any = null;
     if (isSpreadsheetOrCsv) {
       try {
         const fileBuffer = Buffer.from(base64Clean, "base64");
+        if (effectiveMime.includes("csv") || fileNameLow.endsWith(".csv") || effectiveMime === "text/plain") {
+          const rawCsv = fileBuffer.toString("utf-8");
+          if (rawCsv.trim()) {
+            sheetTextContent = rawCsv;
+          }
+        }
         const wb = XLSX.read(fileBuffer, { type: "buffer", cellDates: true });
         if (wb && wb.SheetNames && wb.SheetNames.length > 0) {
           const sheetChunks: string[] = [];
-          for (const sheetName of wb.SheetNames.slice(0, 6)) {
+          for (const sheetName of wb.SheetNames) {
             const sheet = wb.Sheets[sheetName];
             if (!sheet) continue;
-            const rawMatrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-            const compactLines: string[] = [];
-            for (const row of rawMatrix) {
-              if (!Array.isArray(row)) continue;
-              const formattedCells = row.map((cell) => {
-                if (cell instanceof Date && !isNaN(cell.getTime())) {
-                  return cell.toISOString().split("T")[0];
-                }
-                return String(cell ?? "").replace(/\s+/g, " ").trim();
-              });
-              while (formattedCells.length > 0 && formattedCells[formattedCells.length - 1] === "") {
-                formattedCells.pop();
-              }
-              if (formattedCells.some((c) => c !== "")) {
-                compactLines.push(formattedCells.filter((c) => c !== "").join(" | "));
-              }
-            }
-            if (compactLines.length > 0) {
-              sheetChunks.push(`--- Sheet: ${sheetName} ---\n${compactLines.join("\n")}`);
+            const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false });
+            if (csv && csv.trim()) {
+              sheetChunks.push(`--- Sheet: ${sheetName} ---\n${csv}`);
             }
             if (!extractedSpreadsheetData) {
+              const rawMatrix: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
               const extracted = parseTabularMatrix(rawMatrix, { knownParties, knownItems });
               if (extracted && Array.isArray(extracted.lines) && extracted.lines.length > 0) {
                 extractedSpreadsheetData = extracted;
@@ -1597,50 +1568,36 @@ app.post("/api/parse-bill", async (req, res) => {
             sheetTextContent = sheetChunks.join("\n\n");
           }
         }
-        if (!sheetTextContent && (effectiveMime.includes("csv") || fileNameLow.endsWith(".csv") || effectiveMime === "text/plain")) {
-          const rawCsv = fileBuffer.toString("utf-8").trim();
-          if (rawCsv) {
-            sheetTextContent = rawCsv;
-          }
-        }
       } catch (sheetErr) {
         console.warn("[Parse Bill] Spreadsheet local pre-extraction notice:", sheetErr);
       }
     }
 
-    // 2. Pre-extract digital PDF text hint with strict 2.5s guard so complex PDFs never stall AI extraction
+    // 2. Pre-extract digital PDF text hint (never replaces multimodal AI when AI is available)
     let pdfTextHint = "";
     let extractedPdfData: any = null;
     if (isPdf) {
       try {
         const fileBuffer = Buffer.from(base64Clean, "base64");
-        const extractPdfQuick = async () => {
-          try {
-            const parser = new (PDFParse as any)({ data: fileBuffer });
-            if (typeof parser.getText === "function") {
-              const result = await parser.getText();
-              try {
-                await parser.destroy();
-              } catch (_) {}
-              return result?.text || "";
-            }
-          } catch {
+        try {
+          const parser = new (PDFParse as any)({ data: fileBuffer });
+          if (typeof parser.getText === "function") {
+            const result = await parser.getText();
+            pdfTextHint = result?.text || "";
             try {
-              const result = await (PDFParse as any)(fileBuffer);
-              return result?.text || "";
-            } catch {
-              return "";
-            }
+              await parser.destroy();
+            } catch (_) {}
           }
-          return "";
-        };
+        } catch (e1) {
+          try {
+            const result = await (PDFParse as any)(fileBuffer);
+            pdfTextHint = result?.text || "";
+          } catch (_) {
+            // Digital PDF text extraction optional; Gemini reads PDF visually anyway
+          }
+        }
 
-        pdfTextHint = await Promise.race([
-          extractPdfQuick(),
-          new Promise<string>((resolve) => setTimeout(() => resolve(""), 2500))
-        ]);
-
-        if (pdfTextHint && pdfTextHint.trim().length > 15) {
+        if (pdfTextHint && pdfTextHint.trim()) {
           extractedPdfData = parsePdfText(pdfTextHint, { knownParties, knownItems });
         }
       } catch (pdfErr) {
@@ -1702,18 +1659,18 @@ app.post("/api/parse-bill", async (req, res) => {
     let partyContext = "";
     if (Array.isArray(knownParties) && knownParties.length > 0) {
       const names = knownParties
-        .slice(0, 150)
+        .slice(0, 200)
         .map((p: any) => (typeof p === "string" ? p : p?.name || ""))
         .filter(Boolean);
       if (names.length > 0) {
-        partyContext = `\nKNOWN PARTIES: ${names.join(" | ")}`;
+        partyContext = `\nKNOWN CUSTOMER PARTIES IN SYSTEM (match closely if applicable):\n${names.join(" | ")}`;
       }
     }
 
     let itemsContext = "";
     if (Array.isArray(knownItems) && knownItems.length > 0) {
       const catalogSummary = knownItems
-        .slice(0, 320)
+        .slice(0, 450)
         .map((it: any) => {
           const nm = String(it?.name || it?.itemDescription || "").trim();
           if (!nm) return "";
@@ -1725,7 +1682,7 @@ app.post("/api/parse-bill", async (req, res) => {
         .filter(Boolean)
         .join("; ");
       if (catalogSummary) {
-        itemsContext = `\nCATALOG ITEMS (map cable names & fallback rate): ${catalogSummary}`;
+        itemsContext = `\nKNOWN MASTER CATALOG ITEMS & RATES (map extracted cable names cleanly to these catalog items when matching and use their rate if the document omits prices, such as delivery challans or factory memos):\n${catalogSummary}`;
       }
     }
 
@@ -1818,7 +1775,7 @@ ${itemsContext}`;
     const parts: any[] = [];
     if (isSpreadsheetOrCsv && sheetTextContent) {
       parts.push({
-        text: `SPREADSHEET CONTENT (${fileName || "workbook.xlsx"}):\n${sheetTextContent.slice(0, 50000)}`,
+        text: `SPREADSHEET CONTENT (${fileName || "workbook.xlsx"}):\n${sheetTextContent.slice(0, 180000)}`,
       });
     } else if (isPdf) {
       parts.push({
@@ -1827,9 +1784,9 @@ ${itemsContext}`;
           data: base64Clean,
         },
       });
-      if (pdfTextHint && pdfTextHint.trim().length > 20) {
+      if (pdfTextHint && pdfTextHint.trim()) {
         parts.push({
-          text: `SUPPLEMENTAL PDF TEXT HINT:\n${pdfTextHint.slice(0, 18000)}`,
+          text: `SUPPLEMENTAL EXTRACTED PDF TEXT HINT (cross-verify against visual PDF):\n${pdfTextHint.slice(0, 40000)}`,
         });
       }
     } else {
@@ -1842,24 +1799,13 @@ ${itemsContext}`;
     }
     parts.push({ text: prompt });
 
-    const hasStrongLocalFallback = Boolean(
-      (extractedSpreadsheetData?.lines && extractedSpreadsheetData.lines.length > 0) ||
-      (extractedPdfData?.lines && extractedPdfData.lines.length > 0)
-    );
-    const attemptTimeoutMs = hasStrongLocalFallback ? 12000 : 22000;
-
     const callGeminiWithRetry = async () => {
-      const delays = [600];
+      const delays = [1000, 2500];
       let lastErr: any = null;
       for (let attempt = 0; attempt <= delays.length; attempt++) {
         try {
-          let timerId: ReturnType<typeof setTimeout> | undefined;
           const timeoutPromise = new Promise<never>((_, reject) => {
-            timerId = setTimeout(() => {
-              const timeoutErr: any = new Error("AI document extraction timed out. Please try again.");
-              timeoutErr.isTimeout = true;
-              reject(timeoutErr);
-            }, attemptTimeoutMs);
+            setTimeout(() => reject(new Error("AI document extraction timed out. Please try again.")), 60000);
           });
 
           const genPromise = ai!.models.generateContent({
@@ -1867,32 +1813,27 @@ ${itemsContext}`;
             contents: [{ role: "user", parts }],
             config: {
               systemInstruction:
-                "You are a fast, precision document OCR and tabular invoice extraction engine for Poly Cables Industries Ltd. Extract every line item and header field cleanly according to the provided JSON schema.",
+                "You are a precision document OCR and tabular invoice extraction engine for Poly Cables Industries Ltd. Extract every line item and header field cleanly according to the provided JSON schema.",
               responseMimeType: "application/json",
               responseSchema,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
             },
           });
 
-          // Prevent unhandledRejection if timeoutPromise wins and genPromise rejects later
-          genPromise.catch(() => {});
-
-          const response = await Promise.race([genPromise, timeoutPromise]).finally(() => {
-            if (timerId) clearTimeout(timerId);
-          });
+          const response = await Promise.race([genPromise, timeoutPromise]);
           if (response && response.text) {
             return response.text;
           }
           throw new Error("AI model returned an empty response.");
         } catch (err: any) {
           lastErr = err;
-          const status = err?.status || err?.code || err?.error?.code;
+          const status = err?.status || err?.code || err?.error?.code || 500;
           const msg = String(err?.message || "");
-          // Never retry invalid API key / auth / bad request / timeout errors
-          if (err?.isTimeout || status === 400 || status === 401 || status === 403 || /api key|permission|unauthenticated|timed out/i.test(msg)) {
+          // Never retry invalid API key / auth / bad request errors
+          if (status === 400 || status === 401 || status === 403 || /api key|permission|unauthenticated/i.test(msg)) {
             throw err;
           }
-          if (attempt < delays.length && (status === 429 || status === 503 || status === 500 || /high demand|overloaded|unavailable/i.test(msg))) {
+          if (attempt < delays.length && (status === 429 || status === 503 || status === 500 || /timeout|high demand|overloaded|unavailable/i.test(msg))) {
             console.warn(`[Gemini Parse Bill] Transient error (${status}), retrying attempt ${attempt + 2}...`);
             await new Promise((r) => setTimeout(r, delays[attempt]));
             continue;
@@ -1955,22 +1896,7 @@ ${itemsContext}`;
       cleanedJson = cleanedJson.substring(firstBrace, lastBrace + 1);
     }
 
-    let parsedData: any = null;
-    try {
-      parsedData = JSON.parse(cleanedJson);
-    } catch (jsonErr) {
-      console.warn("[Gemini Parse Bill] Malformed JSON response, attempting fallback extraction:", jsonErr);
-      if (extractedSpreadsheetData?.lines?.length > 0) {
-        return res.json({ success: true, method: "fallback_spreadsheet", data: extractedSpreadsheetData });
-      }
-      if (extractedPdfData?.lines?.length > 0) {
-        return res.json({ success: true, method: "fallback_pdf", data: extractedPdfData });
-      }
-      return res.status(200).json({
-        success: false,
-        error: "AI response could not be parsed cleanly. Please try again with a clearer bill image or file.",
-      });
-    }
+    const parsedData = JSON.parse(cleanedJson);
 
     // Post-process lines & match against known master catalog items
     const normalizeStr = (s: string) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");

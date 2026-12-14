@@ -38,10 +38,10 @@ import {
   Save
 } from 'lucide-react';
 import { formatDateDDMMYY } from '../utils/dateUtils';
-import { getBranchAddressDetails, isAdminMarketingLabel } from '../utils/branchAccess';
+import { getBranchAddressDetails } from '../utils/branchAccess';
 import { PolyCablesLogo } from './PolyCablesLogo';
 import { formatChallanLineColors, formatDisplayUnit } from '../utils/stockHelper';
-import { matchesItemSearch } from '../utils/searchHelper';
+import { matchesFlexibleSearch } from '../utils/searchHelper';
 import * as XLSX from 'xlsx';
 
 export const isRequisitionFullyDelivered = (req: Requisition): boolean => {
@@ -113,12 +113,6 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
     setTimeout(() => setActionSuccessMsg(null), 3500);
   };
 
-  const getMarketingPersonName = (req: Requisition): string => {
-    return [req.marketingPersonName, req.createdByName]
-      .map((name) => (name || '').trim())
-      .find((name) => name && !isAdminMarketingLabel(name, salespersons)) || '';
-  };
-
   const factoryBranchAddress = useMemo(() => {
     const targetBranch = branches.find((b) => b.id === previewingChallan?.branchId) || branches[0];
     return getBranchAddressDetails(targetBranch, company.phone, company.email);
@@ -164,7 +158,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
       phone: company.phone || '01713-434290',
       orderNumber: req.reqNo,
       orderDate: req.date || req.reqDateStr,
-      salespersonName: getMarketingPersonName(req) || 'Factory Store In-Charge',
+      salespersonName: req.marketingPersonName || req.createdByName || 'Factory Store In-Charge',
       branchId: req.branchId || targetBranch?.id,
       branchName: req.branchName || targetBranch?.name || req.toDestination,
       lines: generatedLines,
@@ -218,7 +212,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
       if (selectedBranch !== 'all' && (req.branchName || req.toDestination || '') !== selectedBranch) {
         return false;
       }
-      if (selectedMarketing !== 'all' && getMarketingPersonName(req) !== selectedMarketing) {
+      if (selectedMarketing !== 'all' && (req.marketingPersonName || req.createdByName || '') !== selectedMarketing) {
         return false;
       }
       if (selectedUrgency !== 'all' && req.urgency !== selectedUrgency) {
@@ -230,9 +224,9 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
       const party = (req.partyName || '').toLowerCase();
       const dest = (req.toDestination || req.branchName || '').toLowerCase();
       const site = (req.deliverySite || '').toLowerCase();
-      const mkt = getMarketingPersonName(req).toLowerCase();
+      const mkt = (req.marketingPersonName || req.createdByName || '').toLowerCase();
       const hasLine = (req.lines || []).some((l) =>
-        matchesItemSearch(l, searchQuery)
+        matchesFlexibleSearch(`${l.itemName || ''} ${l.description || ''}`, searchQuery, `${l.itemCode || ''}`)
       );
 
       return (
@@ -244,7 +238,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
         hasLine
       );
     });
-  }, [activeDataset, searchQuery, selectedBranch, selectedMarketing, selectedUrgency, salespersons]);
+  }, [activeDataset, searchQuery, selectedBranch, selectedMarketing, selectedUrgency]);
 
   // Fast Summary Metrics
   const metrics = useMemo(() => {
@@ -276,11 +270,11 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
   const uniqueMarketing = useMemo(() => {
     const set = new Set<string>();
     requisitions.forEach((r) => {
-      const m = getMarketingPersonName(r);
+      const m = r.marketingPersonName || r.createdByName;
       if (m) set.add(m);
     });
     return Array.from(set).sort();
-  }, [requisitions, salespersons]);
+  }, [requisitions]);
 
   // Dispatch Action: Mark Order as Dispatched from Factory
   const handleMarkDispatched = (reqId: string) => {
@@ -344,7 +338,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
         'Customer / Destination': r.partyName || r.branchName || 'Sales Center',
         'Sales Center': r.branchName || r.toDestination || 'Madhupur',
         'Delivery Site': r.deliverySite || '-',
-        'Marketing Person': getMarketingPersonName(r) || '-',
+        'Marketing Person': r.marketingPersonName || r.createdByName || '-',
         'Total Coils': r.totalRequestedQty || 0,
         'Amount (৳)': r.totalAmount || 0,
         'Stage': r.stage,
@@ -638,7 +632,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
                       <td className="py-3.5 px-3.5">
                         <div className="text-slate-300 font-semibold flex items-center space-x-1">
                           <User className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span className="truncate max-w-[130px]">{getMarketingPersonName(req) || '-'}</span>
+                          <span className="truncate max-w-[130px]">{req.marketingPersonName || req.createdByName || '-'}</span>
                         </div>
                       </td>
 
@@ -802,7 +796,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
               </div>
               <div>
                 <span className="text-cyan-300/70 block text-[10px] uppercase font-bold">Marketing Person</span>
-                <span className="text-slate-200 font-medium">{getMarketingPersonName(viewingReq) || '-'}</span>
+                <span className="text-slate-200 font-medium">{viewingReq.marketingPersonName || viewingReq.createdByName || '-'}</span>
               </div>
               <div>
                 <span className="text-cyan-300/70 block text-[10px] uppercase font-bold">Urgency</span>
@@ -893,8 +887,8 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
       {/* Delivery Challan Print Preview Modal (Exact 7.2x10 pad layout, No Ind. Ltd., Colour field shown) */}
       {previewingChallan && (
-        <div className="print-preview-modal-backdrop fixed inset-0 bg-[#030d14]/85 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-          <div className="print-preview-modal-dialog bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-cyan-400/35 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden text-white">
+        <div className="fixed inset-0 bg-[#030d14]/85 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
+          <div className="bg-[#091e2c]/95 backdrop-blur-2xl rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-cyan-400/35 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden text-white">
             {/* Toolbar */}
             <div className="cyber-glass-header px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 no-print">
               <div className="flex items-center space-x-2">
@@ -942,12 +936,14 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
             {/* Document Body */}
             <div className="print-preview-canvas-container overflow-auto p-3 sm:p-4 flex justify-start sm:justify-center bg-[#041018]/80">
               <div
-                className="print-paper-sheet bill-paper-dimensions challan-print-sheet bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans origin-top overflow-hidden print:border-none print:shadow-none print:min-h-0 print:max-h-[9.85in]"
+                className="bg-white text-black shadow-2xl border-2 border-slate-300 rounded-sm font-sans origin-top overflow-hidden"
                 style={{
                   width: '7.2in',
                   maxWidth: '7.2in',
                   minHeight: '10in',
-                  padding: '0 0.35in 0.25in 0.35in',
+                  maxHeight: '10in',
+                  height: '10in',
+                  padding: '0 0.5in 0.5in 0.5in',
                   boxSizing: 'border-box'
                 }}
               >
@@ -974,7 +970,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
                       {/* Delivery Challan Badge */}
                       <div className="pt-1.5 pb-0">
-                        <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
+                        <span className="inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                           DELIVERY CHALLAN
                         </span>
                       </div>
@@ -1117,7 +1113,7 @@ export const FactoryPage: React.FC<FactoryPageProps> = ({
 
                     {/* Signatures: min 5 lines normally, 3 lines when many items */}
                     <div
-                      className={`bill-clearance-spacer ${
+                      className={`${
                         (previewingChallan.lines?.length || 0) >= 10
                           ? 'min-h-[42px] h-[42px]'
                           : 'min-h-[75px] h-[75px]'

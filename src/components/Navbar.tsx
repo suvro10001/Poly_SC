@@ -192,7 +192,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isExecutiveAdmin = Boolean(isStrictSuperAdmin(currentUser) || isAnyAdmin(currentUser));
 
   return (
-    <header className="bg-[#071822]/90 md:bg-[#071822]/70 backdrop-blur-2xl text-white shadow-[0_10px_30px_-10px_rgba(0,0,0,0.45)] border-b border-white/[0.11] fixed top-0 left-0 right-0 z-50 md:sticky md:top-0 no-print py-2">
+    <header className="bg-[#081a24]/88 md:bg-[#081a24]/56 backdrop-blur-2xl text-white shadow-[0_8px_32px_rgba(0,0,0,0.32)] border-b border-white/[0.13] fixed top-0 left-0 right-0 z-50 md:sticky md:top-0 no-print py-1.5 sm:py-2">
       <div className="w-full px-2.5 sm:px-5 lg:px-6">
         {/* Compact Single-Row Mobile Navbar (< md) - Always Fixed on Top */}
         <div className="flex md:hidden items-center justify-between gap-2 min-h-[40px]">
@@ -240,11 +240,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setShowMobileQuickMenu(false);
                     setShowOnlinePopover((prev) => !prev);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[#0c2333]/90 text-emerald-300 border border-emerald-500/40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold bg-[#0c2333]/90 text-emerald-300 border border-emerald-500/50 cursor-pointer"
                   title="Online Users"
                 >
-                  <span className="inline-flex rounded-full h-2 w-2 bg-emerald-400 shadow-[0_0_6px_#34d399]" />
-                  <span className="font-mono font-bold tabular-nums text-white text-xs">{onlineUsers.length || 1}</span>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                  </span>
+                  <span className="font-mono font-black text-white text-xs">{onlineUsers.length || 1}</span>
                 </button>
 
                 {showOnlinePopover && (
@@ -318,11 +321,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowOnlinePopover(!showOnlinePopover)}
-                  className="inline-flex items-center space-x-2 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer bg-[#0a2333]/75 backdrop-blur-xl hover:bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 shadow-xs whitespace-nowrap"
+                  className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer bg-[#0a2333]/65 backdrop-blur-xl hover:bg-emerald-500/22 text-emerald-200 border border-emerald-400/50 shadow-[0_0_14px_rgba(16,185,129,0.20)]"
                   title="Active users currently online (Admin view)"
                 >
-                  <span className="inline-flex rounded-full h-2 w-2 bg-emerald-400 shadow-[0_0_6px_#34d399]" />
-                  <span className="font-mono font-bold tabular-nums text-white text-xs">{onlineUsers.length || 1}</span>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                  </span>
+                  <span className="font-mono font-black text-white text-xs">{onlineUsers.length || 1}</span>
                   <span className="text-[11px] font-semibold text-emerald-200">Online</span>
                 </button>
 

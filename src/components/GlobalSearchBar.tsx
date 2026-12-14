@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search, FileText, User, Package, X } from 'lucide-react';
 import { Item, Party, StoredBill } from '../types';
-import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 
 interface GlobalSearchBarProps {
@@ -67,7 +67,7 @@ export const GlobalSearchBar: React.FC<GlobalSearchBarProps> = ({
     : [];
 
   const matchedItemsRaw = q
-    ? items.filter(i => matchesItemSearch(i, query))
+    ? items.filter(i => matchesFlexibleSearch(`${i.name || ''} ${i.sizeSpec || ''} ${i.category || ''}`, query, `${i.code || ''}`))
     : [];
 
   const groupedMatchingItems = q

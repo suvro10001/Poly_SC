@@ -34,11 +34,10 @@ import {
   withHeadOfficeForAdmin,
   DEFAULT_HEAD_OFFICE_BRANCH
 } from '../utils/salesCenterHelper';
-import { matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import { parseDocumentWithAI } from '../utils/aiDocumentImport';
 import { matchImportedItemWithStored } from '../utils/itemMatcher';
-import { sanitizeBillPartyAndAddress } from '../utils/partyDeduplication';
 import { BillPrintPreviewModal } from './BillPrintPreviewModal';
 import { QuickAddItemModal } from './QuickAddItemModal';
 import { AddPartyModal } from './AddPartyModal';
@@ -284,9 +283,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   const [partySearchOpen, setPartySearchOpen] = useState(false);
   const [partySearchText, setPartySearchText] = useState('');
   const [partyHighlightIdx, setPartyHighlightIdx] = useState(0);
-  const [salespersonSearchOpen, setSalespersonSearchOpen] = useState(false);
-  const [salespersonSearchText, setSalespersonSearchText] = useState('');
-  const [salespersonHighlightIdx, setSalespersonHighlightIdx] = useState(0);
   const [activeItemSearchRow, setActiveItemSearchRow] = useState<number | null>(null);
   const [itemSearchText, setItemSearchText] = useState('');
   const [itemHighlightIdx, setItemHighlightIdx] = useState(0);
@@ -294,8 +290,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   // Refs for sequential Enter-key workflow
   const partyNameInputRef = useRef<HTMLInputElement>(null);
   const partyDropdownRef = useRef<HTMLDivElement>(null);
-  const salespersonInputRef = useRef<HTMLInputElement>(null);
-  const salespersonDropdownRef = useRef<HTMLDivElement>(null);
   const itemDropdownRef = useRef<HTMLDivElement>(null);
   const orderDateInputRef = useRef<HTMLInputElement>(null);
   const billDateInputRef = useRef<HTMLInputElement>(null);
@@ -306,7 +300,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   const itemInputRefs = useRef<{ [index: number]: HTMLInputElement | null }>({});
   const qtyInputRefs = useRef<{ [index: number]: HTMLInputElement | null }>({});
   const unitInputRefs = useRef<{ [index: number]: HTMLSelectElement | null }>({});
-  const addLineButtonRef = useRef<HTMLButtonElement>(null);
   const discountPercentInputRef = useRef<HTMLInputElement>(null);
   const discountAmountInputRef = useRef<HTMLInputElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -326,7 +319,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   // 1. "first focus party name" on mount / edit mode switch without opening dropdown if party name exists
   useEffect(() => {
     setPartySearchOpen(false);
-    setSalespersonSearchOpen(false);
     setActiveItemSearchRow(null);
     const timer = setTimeout(() => {
       partyNameInputRef.current?.focus();
@@ -335,16 +327,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     return () => clearTimeout(timer);
   }, [editingBillId]);
 
-  // Close party, sales center, salesperson & item search lists when clicking/touching outside or pressing Escape
+  // Close party, sales center & item search lists when clicking/touching outside or pressing Escape
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (!target.closest('.bill-party-search-container')) {
         setPartySearchOpen(false);
-      }
-      if (!target.closest('.bill-salesperson-search-container')) {
-        setSalespersonSearchOpen(false);
       }
       if (!target.closest('.bill-item-search-container')) {
         setActiveItemSearchRow(null);
@@ -356,7 +345,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     const handleEscapeKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPartySearchOpen(false);
-        setSalespersonSearchOpen(false);
         setActiveItemSearchRow(null);
         setSalesCenterDropdownOpen(false);
       }
@@ -689,33 +677,17 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     const q = itemSearchText.trim();
     const matched = !q
       ? sortedCatalogItems
-      : sortedCatalogItems.filter((it) => matchesItemSearch(it, q));
+      : sortedCatalogItems.filter((it) =>
+          matchesFlexibleSearch(
+            `${it.name} ${it.sizeSpec || ''} ${it.category || ''} ${it.brand || ''}`,
+            q,
+            `${it.code || ''} ${it.unit || ''}`
+          )
+        );
     return groupItemsByCategoryOrder(matched, categoryOrder);
   }, [sortedCatalogItems, itemSearchText, categoryOrder]);
 
   const filteredItems = groupedFilteredItems.orderedItems;
-
-  const filteredSalespersons = useMemo(() => {
-    const q = salespersonSearchText.trim().toLowerCase();
-    if (!q) return allowedSalespersonsForBranch;
-    return allowedSalespersonsForBranch.filter(
-      (sp) =>
-        (sp.code || '').toLowerCase().includes(q) ||
-        (sp.name || '').toLowerCase().includes(q) ||
-        (sp.branchName || '').toLowerCase().includes(q)
-    );
-  }, [allowedSalespersonsForBranch, salespersonSearchText]);
-
-  const selectedSalespersonDisplay = useMemo(() => {
-    if (!header.salesmanCode && !header.salespersonName) return '';
-    const sp = allowedSalespersonsForBranch.find(
-      (s) =>
-        (s.code || '').toLowerCase() === (header.salesmanCode || '').toLowerCase() ||
-        (s.name || '').toLowerCase() === (header.salespersonName || '').toLowerCase()
-    );
-    if (sp) return sp.code ? `${sp.code} - ${sp.name}` : sp.name;
-    return `${header.salesmanCode || ''}${header.salespersonName ? ` - ${header.salespersonName}` : ''}`.trim();
-  }, [allowedSalespersonsForBranch, header.salesmanCode, header.salespersonName]);
 
   // Reset highlight indices to 1st result (index 0) whenever search query, filtered list, or dropdown open state changes
   useEffect(() => {
@@ -730,17 +702,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
   }, [partyHighlightIdx, partySearchOpen]);
 
   useEffect(() => {
-    setSalespersonHighlightIdx(0);
-  }, [salespersonSearchText, filteredSalespersons.length, salespersonSearchOpen]);
-
-  useEffect(() => {
-    if (salespersonSearchOpen && salespersonDropdownRef.current) {
-      const el = salespersonDropdownRef.current.querySelector('[data-salesperson-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [salespersonHighlightIdx, salespersonSearchOpen]);
-
-  useEffect(() => {
     setItemHighlightIdx(0);
   }, [itemSearchText, filteredItems.length, activeItemSearchRow]);
 
@@ -751,46 +712,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     }
   }, [itemHighlightIdx, activeItemSearchRow]);
 
-  const handleSelectSalesperson = (sp: Salesperson | null) => {
-    if (!sp) {
-      setHeader((prev) => ({ ...prev, salesmanCode: '', salespersonName: '' }));
-    } else {
-      setHeader((prev) => ({
-        ...prev,
-        salesmanCode: sp.code || '',
-        salespersonName: sp.name || ''
-      }));
-    }
-    setSalespersonSearchOpen(false);
-    setSalespersonSearchText('');
-    setTimeout(() => {
-      itemInputRefs.current[0]?.focus();
-      itemInputRefs.current[0]?.select();
-    }, 50);
-  };
-
   // Handle party selection
   const handleSelectParty = (p: Party) => {
-    const sanitized = sanitizeBillPartyAndAddress(p.name, p.address || header.address || '');
-    const partyBranch =
-      allowedBranches.find(
-        (branch) =>
-          branch.id === header.branchId &&
-          partyMatchesBranch(p, branch.id, allowedBranches, salespersons)
-      ) ||
-      allowedBranches.find((branch) =>
-        partyMatchesBranch(p, branch.id, allowedBranches, salespersons)
-      );
     setHeader((prev) => ({
       ...prev,
-      partyName: sanitized.partyName,
-      address: sanitized.address,
+      partyName: p.name,
+      address: p.address || prev.address || '',
       phone: p.phone || prev.phone || '',
       salesmanCode: p.salesmanCode || prev.salesmanCode || '',
-      salespersonName: p.salespersonName || prev.salespersonName || '',
-      ...(partyBranch
-        ? { branchId: partyBranch.id, branchName: partyBranch.name }
-        : {})
+      salespersonName: p.salespersonName || prev.salespersonName || ''
     }));
     setPartySearchOpen(false);
     setPartySearchText('');
@@ -824,15 +754,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
     return lines.length;
   };
 
-  // Advance to the next existing row, or focus the explicit add-row button.
+  // Auto-advance focus to next row's Name Of Items (appending a row when on the last row)
   const advanceToNextBillRow = (idx: number) => {
     const nextIdx = idx + 1;
     const isLastRow = idx >= lines.length - 1;
+    if (isLastRow) {
+      handleAddLine();
+    }
     setTimeout(() => {
-      if (isLastRow) {
-        addLineButtonRef.current?.focus();
-        return;
-      }
       const nextInput = itemInputRefs.current[nextIdx];
       if (nextInput) {
         nextInput.focus();
@@ -1037,10 +966,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
   // Save Bill Action
   const handleSaveAndToast = () => {
-    const billLines = lines.filter((line) =>
-      Boolean((line.itemDescription || line.itemName || '').trim()) || (Number(line.coilQty) || 0) > 0
-    );
-    if (billLines.length === 0) {
+    if (lines.every((l) => !l.itemDescription && (Number(l.coilQty) || 0) <= 0)) {
       showToast('Please add at least one valid item before saving.', 'error');
       return;
     }
@@ -1060,7 +986,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         discountAmount: discountAmount,
         discountPercent: discountPercent
       },
-      lines: billLines.map((l) => ({
+      lines: lines.map((l) => ({
         ...l,
         itemDescription: (l.itemDescription || l.itemName || '').trim(),
         itemName: (l.itemDescription || l.itemName || '').trim(),
@@ -1261,46 +1187,24 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         : undefined;
 
       const parsedDateFormatted = parsed.date ? (formatDateDDMMYY(parsed.date) || parsed.date) : '';
-      const resolvedSalesCode =
-        String(parsed.salesmanCode || '').trim() || matchedParty?.salesmanCode || header.salesmanCode || '';
-      const matchedSalesperson = salespersons.find(
-        (sp) =>
-          (resolvedSalesCode && (sp.code || '').trim().toLowerCase() === resolvedSalesCode.toLowerCase()) ||
-          (matchedParty?.salespersonName && (sp.name || '').trim().toLowerCase() === matchedParty.salespersonName.trim().toLowerCase()) ||
-          (parsed.salespersonName && (sp.name || '').trim().toLowerCase() === String(parsed.salespersonName).trim().toLowerCase())
-      );
 
       setLines(importedLines);
-      const sanitizedImportedParty = sanitizeBillPartyAndAddress(
-        matchedParty?.name || rawParty || header.partyName,
-        String(parsed.address || '').trim() || matchedParty?.address || header.address
-      );
       const updatedHeader: BillHeader = {
         ...header,
-        partyName: sanitizedImportedParty.partyName,
-        address: sanitizedImportedParty.address,
+        partyName: matchedParty?.name || rawParty || header.partyName,
+        address: String(parsed.address || '').trim() || matchedParty?.address || header.address,
         phone: String(parsed.phone || '').trim() || matchedParty?.phone || header.phone,
         billNo: String(parsed.billNo || '').trim() || header.billNo,
         date: parsedDateFormatted || header.date,
-        orderDate: parsedDateFormatted || header.orderDate || header.date,
-        challanDate: parsedDateFormatted || header.challanDate || header.date,
-        salesmanCode: matchedSalesperson?.code || resolvedSalesCode,
-        salespersonName:
-          matchedSalesperson?.name ||
-          String(parsed.salespersonName || '').trim() ||
-          matchedParty?.salespersonName ||
-          header.salespersonName,
+        salesmanCode:
+          String(parsed.salesmanCode || '').trim() || matchedParty?.salesmanCode || header.salesmanCode,
         orderNumber: String(parsed.orderNumber || '').trim() || header.orderNumber,
         challanNo: String(parsed.challanNo || '').trim() || header.challanNo,
         refNo: String(parsed.refNo || '').trim() || header.refNo,
         discountPercent:
           typeof parsed.discountPercent === 'number' && parsed.discountPercent > 0
             ? parsed.discountPercent
-            : header.discountPercent,
-        discountAmount:
-          typeof parsed.discountAmount === 'number' && parsed.discountAmount > 0
-            ? parsed.discountAmount
-            : header.discountAmount
+            : header.discountPercent
       };
       setHeader(updatedHeader);
 
@@ -1356,7 +1260,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         id="bill-file-upload-input"
         ref={fileInputRef}
         onChange={handleImportBillFile}
-        accept=".xlsx,.xls,.csv,.pdf,.jpeg,.jpg,.png,.webp,.bmp,.tiff,application/pdf,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+        accept=".xlsx,.xls,.csv,.pdf,.jpeg,.jpg,.png,application/pdf,image/jpeg,image/png,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
         className="hidden"
       />
 
@@ -1435,12 +1339,12 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
       </div>
 
       {/* 7.2" x 10" WHITE SHEET PAD */}
-      <div className="bill-paper-dimensions bill-print-sheet max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-0 print:max-h-[9.85in] print:overflow-hidden print:pt-0 print:px-[0.24in] print:pb-[0.14in]">
+      <div className="bill-paper-dimensions max-w-[7.2in] w-full mx-auto bg-white text-black pt-0 px-3 pb-4 sm:px-[0.28in] sm:pb-[0.28in] shadow-2xl rounded-2xl border border-slate-300 min-h-[10in] relative print:rounded-none print:border-none print:shadow-none print:mx-auto print:w-[7.2in] print:max-w-[7.2in] print:min-h-[10in] print:pt-0 print:px-[0.28in] print:pb-[0.28in]">
         {/* HEADER SECTION: Top 1.5" strictly reserved for Company Logo */}
         <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
           <div
             style={{ height: '1.5in', minHeight: '1.5in' }}
-            className={`bill-logo-spacer flex items-center justify-center ${
+            className={`flex items-center justify-center ${
               padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
             }`}
           >
@@ -1479,7 +1383,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
           {padHeaderMode === 'plain' && (
             <div className="pt-1 pb-2 text-center border-b-2 border-black mb-2">
-              <span className="inline-block px-3 py-0.5 bg-white text-black border-2 border-black text-xs font-black uppercase tracking-wider rounded bill-title-badge">
+              <span className="inline-block px-3 py-0.5 bg-black text-white text-xs font-black uppercase tracking-wider rounded">
                 {header.isOfficeBill ? 'Office Bill' : 'Invoice / Bill'}
               </span>
             </div>
@@ -1502,27 +1406,15 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                       setHeader((prev) => ({ ...prev, partyName: e.target.value }));
                       setPartySearchText(e.target.value);
                       setPartySearchOpen(true);
-                      setPartyHighlightIdx(0);
                     }}
                     onFocus={() => {
-                      setPartyHighlightIdx(0);
                       if (!editingBillId && !(header.partyName || '').trim()) {
                         setPartySearchOpen(true);
                       }
                     }}
-                    onBlur={() => {
-                      setHeader((prev) => {
-                        const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
-                        if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
-                          return prev;
-                        }
-                        return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
-                      });
-                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowDown') {
                         e.preventDefault();
-                        e.stopPropagation();
                         if (!partySearchOpen) {
                           setPartySearchOpen(true);
                           setPartyHighlightIdx(0);
@@ -1531,7 +1423,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                         }
                       } else if (e.key === 'ArrowUp') {
                         e.preventDefault();
-                        e.stopPropagation();
                         if (!partySearchOpen) {
                           setPartySearchOpen(true);
                           setPartyHighlightIdx(0);
@@ -1546,7 +1437,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                         }
                       } else if (e.key === 'Enter') {
                         e.preventDefault();
-                        e.stopPropagation();
                         if (partySearchOpen && filteredParties.length > 0) {
                           const targetParty = filteredParties[partyHighlightIdx] || filteredParties[0];
                           if (targetParty) {
@@ -1564,14 +1454,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                   />
                   <ChevronDown
                     className="w-3.5 h-3.5 text-slate-500 shrink-0 cursor-pointer"
-                    onClick={() => {
-                      const nextOpen = !partySearchOpen;
-                      if (nextOpen) {
-                        setPartySearchText('');
-                        setPartyHighlightIdx(0);
-                      }
-                      setPartySearchOpen(nextOpen);
-                    }}
+                    onClick={() => setPartySearchOpen(!partySearchOpen)}
                   />
                 </div>
 
@@ -1633,15 +1516,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                   type="text"
                   value={header.address || ''}
                   onChange={(e) => setHeader((prev) => ({ ...prev, address: e.target.value }))}
-                  onBlur={() => {
-                    setHeader((prev) => {
-                      const sanitized = sanitizeBillPartyAndAddress(prev.partyName, prev.address);
-                      if (sanitized.partyName === (prev.partyName || '') && sanitized.address === (prev.address || '')) {
-                        return prev;
-                      }
-                      return { ...prev, partyName: sanitized.partyName, address: sanitized.address };
-                    });
-                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -1862,145 +1736,38 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
               />
             </div>
 
-            {/* Sales Code & Filtered Marketing Officer (Searchable Keyboard-Navigable Dropdown) */}
-            <div className="flex items-center gap-1 border-b border-dotted border-slate-400 pb-0.5 relative bill-salesperson-search-container">
+            {/* Sales Code & Filtered Marketing Officer */}
+            <div className="flex items-center gap-1 border-b border-dotted border-slate-400 pb-0.5">
               <span className="w-24 shrink-0 font-bold text-slate-900">Sales Code:</span>
-              <div className="flex-1 flex items-center min-w-0 relative">
-                <input
-                  ref={salespersonInputRef}
-                  type="text"
-                  value={salespersonSearchOpen ? salespersonSearchText : selectedSalespersonDisplay}
-                  onChange={(e) => {
-                    setSalespersonSearchText(e.target.value);
-                    setSalespersonSearchOpen(true);
-                    setSalespersonHighlightIdx(0);
-                  }}
-                  onFocus={(e) => {
-                    setSalespersonSearchText('');
-                    setSalespersonSearchOpen(true);
-                    setSalespersonHighlightIdx(0);
-                    e.currentTarget.select();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!salespersonSearchOpen) {
-                        setSalespersonSearchText('');
-                        setSalespersonSearchOpen(true);
-                        setSalespersonHighlightIdx(0);
-                      } else if (filteredSalespersons.length > 0) {
-                        setSalespersonHighlightIdx((prev) => Math.min(prev + 1, filteredSalespersons.length - 1));
-                      }
-                    } else if (e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!salespersonSearchOpen) {
-                        setSalespersonSearchText('');
-                        setSalespersonSearchOpen(true);
-                        setSalespersonHighlightIdx(0);
-                      } else if (filteredSalespersons.length > 0) {
-                        setSalespersonHighlightIdx((prev) => Math.max(prev - 1, 0));
-                      }
-                    } else if (e.key === 'Escape') {
-                      if (salespersonSearchOpen) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setSalespersonSearchOpen(false);
-                        setSalespersonSearchText('');
-                      }
-                    } else if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (salespersonSearchOpen && filteredSalespersons.length > 0) {
-                        const targetSp = filteredSalespersons[salespersonHighlightIdx] || filteredSalespersons[0];
-                        if (targetSp) {
-                          handleSelectSalesperson(targetSp);
-                          return;
-                        }
-                      }
-                      setSalespersonSearchOpen(false);
-                      setSalespersonSearchText('');
-                      itemInputRefs.current[0]?.focus();
-                      itemInputRefs.current[0]?.select();
-                    }
-                  }}
-                  placeholder={`Search officer (${allowedSalespersonsForBranch.length})...`}
-                  className="w-full bg-transparent text-xs font-semibold text-slate-900 focus:outline-none placeholder:text-slate-400 placeholder:font-normal pr-4"
-                  title="Search Marketing Officer by code or name (ArrowUp/ArrowDown + Enter)"
-                />
-                {header.salesmanCode && !salespersonSearchOpen && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => handleSelectSalesperson(null)}
-                    className="text-slate-400 hover:text-rose-600 p-0.5 shrink-0 cursor-pointer"
-                    title="Clear Sales Officer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-slate-500 shrink-0 cursor-pointer transition-transform ${salespersonSearchOpen ? 'rotate-180' : ''}`}
-                  onClick={() => {
-                    const nextOpen = !salespersonSearchOpen;
-                    if (nextOpen) {
-                      setSalespersonSearchText('');
-                      setSalespersonHighlightIdx(0);
-                      salespersonInputRef.current?.focus();
-                    }
-                    setSalespersonSearchOpen(nextOpen);
-                  }}
-                />
-              </div>
-
-              {salespersonSearchOpen && (
-                <div
-                  ref={salespersonDropdownRef}
-                  className="absolute z-50 left-24 right-0 top-full mt-1 bg-white border border-slate-300 rounded-lg shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100"
-                >
-                  {filteredSalespersons.length === 0 ? (
-                    <div className="p-2.5 text-[11px] text-slate-500 italic text-center">
-                      No matching marketing officer
-                    </div>
-                  ) : (
-                    filteredSalespersons.map((sp, spIdx) => {
-                      const isHighlighted = salespersonHighlightIdx === spIdx;
-                      const isSelected = (header.salesmanCode || '').toLowerCase() === (sp.code || '').toLowerCase() && Boolean(sp.code);
-                      return (
-                        <div
-                          key={sp.id || `${sp.code}-${spIdx}`}
-                          data-salesperson-highlighted={isHighlighted}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleSelectSalesperson(sp);
-                          }}
-                          onMouseEnter={() => setSalespersonHighlightIdx(spIdx)}
-                          className={`p-2 cursor-pointer text-xs flex items-center justify-between transition-colors ${
-                            isHighlighted
-                              ? 'bg-emerald-100 text-emerald-950 font-bold border-l-4 border-emerald-600'
-                              : isSelected
-                              ? 'bg-emerald-50 text-emerald-900 font-semibold'
-                              : 'hover:bg-slate-100 text-slate-900'
-                          }`}
-                        >
-                          <div className="truncate">
-                            <span className="font-bold">{sp.name}</span>
-                            {sp.branchName && (
-                              <span className="ml-1.5 text-[10px] text-slate-500">({sp.branchName})</span>
-                            )}
-                          </div>
-                          {sp.code && (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 bg-slate-100 rounded text-slate-700 font-bold shrink-0 ml-2">
-                              {sp.code}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })
+              <select
+                value={header.salesmanCode || ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const sp = allowedSalespersonsForBranch.find(
+                    (s) => (s.code || '').toLowerCase() === val.toLowerCase() || (s.name || '').toLowerCase() === val.toLowerCase()
+                  );
+                  setHeader((prev) => ({
+                    ...prev,
+                    salesmanCode: sp ? sp.code : val,
+                    salespersonName: sp ? sp.name : ''
+                  }));
+                }}
+                className="w-full bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer"
+                title="Select Marketing Officer for this Sales Center"
+              >
+                <option value="">-- Select Officer ({allowedSalespersonsForBranch.length}) --</option>
+                {allowedSalespersonsForBranch.map((sp) => (
+                  <option key={sp.id || sp.code} value={sp.code}>
+                    {sp.code ? `${sp.code} - ${sp.name}` : sp.name}
+                  </option>
+                ))}
+                {header.salesmanCode &&
+                  !allowedSalespersonsForBranch.some((sp) => (sp.code || '').toLowerCase() === (header.salesmanCode || '').toLowerCase()) && (
+                    <option value={header.salesmanCode}>
+                      {header.salesmanCode}{header.salespersonName ? ` - ${header.salespersonName}` : ''}
+                    </option>
                   )}
-                </div>
-              )}
+              </select>
             </div>
 
             {/* Received Copy */}
@@ -2058,17 +1825,14 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                             handleUpdateLine(idx, 'itemName', e.target.value);
                             setItemSearchText(e.target.value);
                             setActiveItemSearchRow(idx);
-                            setItemHighlightIdx(0);
                           }}
                           onFocus={() => {
                             setItemSearchText(line.itemDescription || line.itemName || '');
                             setActiveItemSearchRow(idx);
-                            setItemHighlightIdx(0);
                           }}
                           onKeyDown={(e) => {
                             if (e.key === 'ArrowDown') {
                               e.preventDefault();
-                              e.stopPropagation();
                               if (activeItemSearchRow !== idx) {
                                 setItemSearchText(line.itemDescription || line.itemName || '');
                                 setActiveItemSearchRow(idx);
@@ -2078,7 +1842,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                               }
                             } else if (e.key === 'ArrowUp') {
                               e.preventDefault();
-                              e.stopPropagation();
                               if (activeItemSearchRow !== idx) {
                                 setItemSearchText(line.itemDescription || line.itemName || '');
                                 setActiveItemSearchRow(idx);
@@ -2094,28 +1857,20 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                               }
                             } else if (e.key === 'Enter') {
                               e.preventDefault();
-                              e.stopPropagation();
                               const matched =
-                                activeItemSearchRow === idx && filteredItems.length > 0
+                                activeItemSearchRow === idx
                                   ? filteredItems[itemHighlightIdx] || filteredItems[0]
-                                  : undefined;
+                                  : filteredItems[0];
                               if (matched) {
                                 handleSelectItem(idx, matched);
-                              } else if (Number(line.coilQty) === 0 && !(line.itemDescription || line.itemName || '').trim()) {
+                              } else if (Number(line.coilQty) === 0) {
                                 // "if select any item and quantity o ten remove that line and goes to discount persentase , next to amount field"
                                 if (lines.length > 1) {
                                   handleDeleteLine(idx);
                                 }
                                 discountPercentInputRef.current?.focus();
                                 discountPercentInputRef.current?.select();
-                              } else if (Number(line.coilQty) === 0 && activeItemSearchRow !== idx) {
-                                if (lines.length > 1) {
-                                  handleDeleteLine(idx);
-                                }
-                                discountPercentInputRef.current?.focus();
-                                discountPercentInputRef.current?.select();
                               } else {
-                                setActiveItemSearchRow(null);
                                 qtyInputRefs.current[idx]?.focus();
                                 qtyInputRefs.current[idx]?.select();
                               }
@@ -2162,7 +1917,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                               const nextRow = activeItemSearchRow === idx ? null : idx;
                               if (nextRow !== null) {
                                 setItemSearchText(line.itemDescription || line.itemName || '');
-                                setItemHighlightIdx(0);
                               }
                               setActiveItemSearchRow(nextRow);
                             }}
@@ -2317,7 +2071,17 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
-                            advanceToNextBillRow(idx);
+                            // "next unit, unit to again select item, item to colour input form, form to quantity or quantity, it's continious"
+                            if (idx === lines.length - 1) {
+                              handleAddLine();
+                              setTimeout(() => {
+                                itemInputRefs.current[idx + 1]?.focus();
+                                itemInputRefs.current[idx + 1]?.select();
+                              }, 60);
+                            } else {
+                              itemInputRefs.current[idx + 1]?.focus();
+                              itemInputRefs.current[idx + 1]?.select();
+                            }
                           }
                         }}
                         className="bg-transparent text-center focus:outline-none cursor-pointer font-bold text-xs"
@@ -2353,6 +2117,19 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
                 );
               })}
 
+              {/* Pad Empty Filler Lines */}
+              {Array.from({ length: Math.max(0, 5 - lines.length) }).map((_, padIdx) => (
+                <tr key={`filler-${padIdx}`} className="h-8 divide-x-2 divide-black">
+                  <td className="text-center font-mono text-slate-300">
+                    {String(lines.length + padIdx + 1).padStart(2, '0')}.
+                  </td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                </tr>
+              ))}
             </tbody>
 
             {/* SUMMARY ROWS */}
@@ -2453,14 +2230,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
           <button
             type="button"
             onClick={handleAddLine}
-            ref={addLineButtonRef}
             className="px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border border-slate-300 flex items-center gap-1 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Item Row</span>
           </button>
           <span className="text-[11px] text-slate-500 font-medium">
-            Use Add Item Row to add the next item.
+            Continuous Entry: Press Enter on Unit to auto-add and jump to next item!
           </span>
         </div>
 
@@ -2471,7 +2247,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
 
         {/* DYNAMIC SIGNATURE SPACER: Min 5 lines normally, 3 lines when many items */}
         <div
-          className={`bill-clearance-spacer w-full flex-none ${
+          className={`w-full flex-none ${
             lines.filter((l) => (l.itemDescription || '').trim() || (l.coilQty || 0) > 0).length >= 10
               ? 'min-h-[42px] h-[42px]'
               : 'min-h-[75px] h-[75px]'
@@ -3129,7 +2905,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
           company={company}
           branches={allowedBranches}
           initialDocumentType={printDocType}
-          autoPrintOnOpen
           bill={{
             header: {
               ...header,
@@ -3137,9 +2912,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
               orderDate: orderDateStr,
               challanDate: challanDateStr
             },
-            lines: lines.filter((line) =>
-              Boolean((line.itemDescription || line.itemName || '').trim()) || (Number(line.coilQty) || 0) > 0
-            ),
+            lines,
             company,
             subtotal,
             grandTotal,
@@ -3157,13 +2930,6 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({
         <AddPartyModal
           isOpen={addPartyModalOpen}
           onClose={() => setAddPartyModalOpen(false)}
-          parties={parties}
-          onDuplicateSkipped={(info) =>
-            showToast(
-              `Skipped duplicate party "${info.party.name}" (${info.marketingPersonLabel}) — already exists.`,
-              'error'
-            )
-          }
           onSave={(newParty) => {
             onAddParty?.(newParty);
             handleSelectParty(newParty);

@@ -39,14 +39,13 @@ import { formatDateDDMMYY } from '../utils/dateUtils';
 import {
   recordDeletedEntityId,
   recordDeletedEntityIds,
-  unrecordDeletedIdsLocally,
+  unrecordDeletedEntityId,
+  unrecordDeletedEntityIds,
   getGlobalDeletedIds,
   removeIdsFromAllTrashStorages,
   getClientSyncId
 } from '../utils/deletedTracker';
 import { safeSetStorageItem, idbSaveFailoverData } from '../utils/indexedDbStorage';
-import { getPriceListSnapshots, savePriceListSnapshots } from '../utils/priceCircularHelper';
-import { BankLogoBadge } from './BankAndAccountDirectory';
 
 interface TrashProps {
   items: Item[];
@@ -92,7 +91,6 @@ interface TrashedItemWrapper {
   trashedAt: string;
   title: string;
   subtitle?: string;
-  bankName?: string;
   amount?: number;
   badge?: string;
   raw: any;
@@ -402,8 +400,7 @@ export const Trash: React.FC<TrashProps> = ({
           category: 'collections',
           trashedAt: c.trashedAt || c.date || new Date().toISOString(),
           title: `MR #${c.mrNo || 'N/A'} — ${c.entityName || c.partyName || 'Customer'}`,
-          subtitle: `${c.date || ''} • Method: ${c.paymentType ? c.paymentType.toUpperCase() : (c.chequeNo ? 'CHEQUE' : 'CASH')}`,
-          bankName: c.bankName || '',
+          subtitle: `${c.date || ''} • Method: ${c.paymentType ? c.paymentType.toUpperCase() : (c.chequeNo ? 'CHEQUE' : 'CASH')} ${c.bankName ? `(${c.bankName})` : ''}`,
           amount: Number(c.amount || 0),
           badge: c.paymentType === 'cheque' || c.chequeNo ? 'Cheque' : 'Cash',
           raw: c
@@ -524,7 +521,6 @@ export const Trash: React.FC<TrashProps> = ({
       (item) =>
         item.title.toLowerCase().includes(q) ||
         (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
-        (item.bankName && item.bankName.toLowerCase().includes(q)) ||
         (item.badge && item.badge.toLowerCase().includes(q))
     );
   }, [currentCategoryItems, searchQuery]);
@@ -548,19 +544,12 @@ export const Trash: React.FC<TrashProps> = ({
   const restoreEntities = (itemsToRestore: TrashedItemWrapper[]) => {
     if (!itemsToRestore || itemsToRestore.length === 0) return;
 
-    const ids = Array.from(
-      new Set(
-        itemsToRestore
-          .flatMap((item) => [item.id, item.raw?.id, item.raw?.header?.billNo])
-          .map((id) => String(id || '').trim())
-          .filter(Boolean)
-      )
-    );
+    const ids = itemsToRestore.map((x) => x.id);
     const nowIso = new Date().toISOString();
     try {
       localStorage.setItem('polycables_last_restore_time', String(Date.now()));
     } catch {}
-    unrecordDeletedIdsLocally(ids);
+    unrecordDeletedEntityIds(ids);
     removeIdsFromAllTrashStorages(ids);
 
     const cloudPatch: Record<string, any> = {
@@ -591,7 +580,6 @@ export const Trash: React.FC<TrashProps> = ({
             const next = mergeRestored(storedBills, restoredList);
             setStoredBills((prev: any[]) => mergeRestored(prev, restoredList));
             cloudPatch.storedBills = next;
-            cloudPatch._replaceStoredBills = true;
             safeSetStorageItem('polycables_stored_bills', JSON.stringify(next), next);
             idbSaveFailoverData('polycables_stored_bills', next).catch(() => {});
           }
@@ -628,25 +616,9 @@ export const Trash: React.FC<TrashProps> = ({
           const nextSpecials = next.filter((i: any) => i.isSpecialItem);
           cloudPatch.specialItems = nextSpecials;
           cloudPatch._itemsCleared = false;
-          cloudPatch._replaceItems = true;
           try { localStorage.removeItem('polycables_items_cleared'); } catch {}
           safeSetStorageItem('polycables_items', JSON.stringify(next), next);
           safeSetStorageItem('polycables_special_items', JSON.stringify(nextSpecials), nextSpecials);
-
-          const snapshots = getPriceListSnapshots();
-          const activeSnapshotIndex = snapshots.findIndex((snapshot) => snapshot.isActive);
-          const targetSnapshotIndex = activeSnapshotIndex >= 0 ? activeSnapshotIndex : snapshots.length === 1 ? 0 : -1;
-          if (targetSnapshotIndex >= 0) {
-            const activeSnapshot = snapshots[targetSnapshotIndex];
-            const snapshotItems = mergeRestored(activeSnapshot.items || [], restoredList);
-            const nextSnapshots = snapshots.map((snapshot, index) =>
-              index === targetSnapshotIndex
-                ? { ...snapshot, items: snapshotItems, itemCount: snapshotItems.length, updatedAt: nowIso }
-                : snapshot
-            );
-            cloudPatch.priceSnapshots = savePriceListSnapshots(nextSnapshots);
-            cloudPatch._replacePriceSnapshots = true;
-          }
           break;
         }
         case 'parties': {
@@ -953,10 +925,7 @@ export const Trash: React.FC<TrashProps> = ({
                       {item.title}
                     </td>
                     <td className="p-3 text-slate-300 text-xs">
-                      <div className="inline-flex items-center gap-2">
-                        {item.subtitle || '-'}
-                        {item.bankName && <BankLogoBadge bankName={item.bankName} size="sm" />}
-                      </div>
+                      {item.subtitle || '-'}
                     </td>
                     <td className="p-3 text-center whitespace-nowrap">
                       {item.badge ? (

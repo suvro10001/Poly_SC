@@ -30,7 +30,7 @@ import {
 import { formatDateDDMMYY } from '../utils/dateUtils';
 import { isColorApplicableCable, getAllCategories } from '../utils/categoryHelper';
 import { calculateItemColorStockLedger, isBobinItem } from '../utils/stockHelper';
-import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 
 /**
  * Strips special length, coil tags, and bobin labels to extract the core cable signature.
@@ -245,8 +245,6 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
   // Party search dropdown state
   const [partySearchOpen, setPartySearchOpen] = useState(false);
   const [partySearchQuery, setPartySearchQuery] = useState('');
-  const [partyHighlightIdx, setPartyHighlightIdx] = useState(0);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
 
   // Auto-detect exchange mode from line units and item types (1 Bobin = 5 Coils, 5 Coils = 1 Bobin)
   useEffect(() => {
@@ -275,27 +273,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
   const [activeOutSearchIdx, setActiveOutSearchIdx] = useState<number | null>(null);
   const [inHighlightedIdx, setInHighlightedIdx] = useState<number>(0);
   const [outHighlightedIdx, setOutHighlightedIdx] = useState<number>(0);
-  const inDropdownRef = useRef<HTMLDivElement>(null);
-  const outDropdownRef = useRef<HTMLDivElement>(null);
   const [categoryOrder, setCategoryOrder] = useState<string[]>(() => getAllCategories());
-
-  useEffect(() => {
-    if (!partySearchOpen || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-ce-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, partySearchOpen]);
-
-  useEffect(() => {
-    if (activeInSearchIdx === null || !inDropdownRef.current) return;
-    const el = inDropdownRef.current.querySelector('[data-ce-in-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [inHighlightedIdx, activeInSearchIdx]);
-
-  useEffect(() => {
-    if (activeOutSearchIdx === null || !outDropdownRef.current) return;
-    const el = outDropdownRef.current.querySelector('[data-ce-out-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [outHighlightedIdx, activeOutSearchIdx]);
 
   useEffect(() => {
     const refresh = () => setCategoryOrder(getAllCategories());
@@ -332,7 +310,6 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
 
   const handleSelectParty = (p: Party) => {
     setPartyName(p.name);
-    setPartySearchQuery('');
     setPartyAddress(p.address || '');
     setPartyPhone(p.phone || '');
     setPartySearchOpen(false);
@@ -453,7 +430,9 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
   const getGroupedFilteredItems = (query: string) => {
     const matched = !query.trim()
       ? items
-      : items.filter((i) => matchesItemSearch(i, query));
+      : items.filter((i) =>
+          matchesFlexibleSearch(`${i.name} ${i.sizeSpec || ''} ${i.category || ''}`, query, `${i.code || ''}`)
+        );
     return groupItemsByCategoryOrder(matched, categoryOrder);
   };
 
@@ -583,7 +562,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
       </div>
 
       {exchangeSubTab === 'create' && (
-        <div className={`cyber-glass-card rounded-2xl text-white ${partySearchOpen ? 'relative z-30' : ''}`}>
+        <div className="cyber-glass-card rounded-2xl text-white">
           {/* Form Header Info */}
           <div className="p-5 cyber-glass-header border-b border-cyan-500/25 space-y-4 rounded-t-2xl">
             {/* Inputs: Party, Date, Exchange No */}
@@ -601,43 +580,8 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                       setPartyName(e.target.value);
                       setPartySearchQuery(e.target.value);
                       setPartySearchOpen(true);
-                      setPartyHighlightIdx(0);
                     }}
-                    onFocus={() => {
-                      setPartySearchQuery('');
-                      setPartySearchOpen(true);
-                      setPartyHighlightIdx(0);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (!partySearchOpen) {
-                          setPartySearchOpen(true);
-                          setPartyHighlightIdx(0);
-                        } else if (filteredParties.length > 0) {
-                          setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                        }
-                      } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (!partySearchOpen) {
-                          setPartySearchOpen(true);
-                          setPartyHighlightIdx(0);
-                        } else if (filteredParties.length > 0) {
-                          setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                        }
-                      } else if (e.key === 'Enter') {
-                        if (partySearchOpen && filteredParties.length > 0) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
-                          if (chosen) handleSelectParty(chosen);
-                        }
-                      } else if (e.key === 'Escape') {
-                        setPartySearchOpen(false);
-                      }
-                    }}
+                    onFocus={() => setPartySearchOpen(true)}
                     placeholder="Search or enter party name..."
                     className="w-full bg-[#061520] border border-cyan-500/30 rounded-xl px-3.5 py-2 text-xs font-bold text-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-cyan-400"
                   />
@@ -649,7 +593,6 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                           setPartyName('');
                           setPartySearchQuery('');
                           setPartySearchOpen(true);
-                          setPartyHighlightIdx(0);
                         }}
                         className="text-slate-400 hover:text-white text-xs px-1"
                       >
@@ -657,20 +600,14 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                       </button>
                     )}
                     <ChevronDown
-                      onClick={() => {
-                        setPartySearchOpen(!partySearchOpen);
-                        setPartyHighlightIdx(0);
-                      }}
+                      onClick={() => setPartySearchOpen(!partySearchOpen)}
                       className={`w-4 h-4 text-slate-400 cursor-pointer transition-transform ${partySearchOpen ? 'rotate-180 text-cyan-400' : ''}`}
                     />
                   </div>
                 </div>
 
                 {partySearchOpen && (
-                  <div
-                    ref={partyDropdownRef}
-                    className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c] backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-2xl z-[100] max-h-60 overflow-y-auto divide-y divide-cyan-500/15"
-                  >
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c]/98 backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-2xl z-50 max-h-60 overflow-y-auto divide-y divide-cyan-500/15">
                     <div className="p-2 bg-[#0c2638] border-b border-cyan-500/25 flex items-center justify-between sticky top-0">
                       <span className="text-[11px] font-bold text-cyan-200">
                         Select Party ({filteredParties.length} available)
@@ -692,14 +629,8 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                         <button
                           key={p.id ? `${p.id}-${idx}` : `party-${idx}`}
                           type="button"
-                          data-ce-party-highlighted={idx === partyHighlightIdx ? 'true' : 'false'}
-                          onMouseEnter={() => setPartyHighlightIdx(idx)}
                           onClick={() => handleSelectParty(p)}
-                          className={`w-full text-left px-3.5 py-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
-                            idx === partyHighlightIdx
-                              ? 'bg-cyan-500/20 border-l-4 border-cyan-400 font-bold'
-                              : 'hover:bg-cyan-500/[0.08]'
-                          }`}
+                          className="w-full text-left px-3.5 py-2 hover:bg-cyan-500/[0.08] text-xs flex items-center justify-between transition-colors cursor-pointer"
                         >
                           <div>
                             <span className="font-bold text-white block">{p.name}</span>
@@ -788,33 +719,20 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                 if (!isDropdownOpen) {
                                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                                     e.preventDefault();
-                                    e.stopPropagation();
                                     setActiveInSearchIdx(idx);
-                                    setInHighlightedIdx(0);
                                   }
                                   return;
                                 }
                                 if (e.key === 'ArrowDown') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  if (filteredInItems.length > 0) {
-                                    setInHighlightedIdx((prev) => (prev + 1) % filteredInItems.length);
-                                  }
+                                  setInHighlightedIdx((prev) => (prev + 1) % (filteredInItems.length || 1));
                                 } else if (e.key === 'ArrowUp') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  if (filteredInItems.length > 0) {
-                                    setInHighlightedIdx((prev) => (prev - 1 + filteredInItems.length) % filteredInItems.length);
-                                  }
+                                  setInHighlightedIdx((prev) => (prev - 1 + (filteredInItems.length || 1)) % (filteredInItems.length || 1));
                                 } else if (e.key === 'Enter') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  const chosen = filteredInItems[inHighlightedIdx] || filteredInItems[0];
-                                  if (chosen) {
-                                    handleSelectInItem(idx, chosen);
-                                  } else {
-                                    setActiveInSearchIdx(null);
-                                    inRedInputRefs.current[idx]?.focus();
+                                  if (filteredInItems[inHighlightedIdx]) {
+                                    handleSelectInItem(idx, filteredInItems[inHighlightedIdx]);
                                   }
                                 } else if (e.key === 'Escape') {
                                   e.preventDefault();
@@ -831,7 +749,6 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                   onClick={() => {
                                     updateInLine(idx, { inItemName: '', inItemId: '', inItemCode: '' });
                                     setActiveInSearchIdx(idx);
-                                    setInHighlightedIdx(0);
                                   }}
                                   className="text-slate-400 hover:text-white text-xs px-1"
                                 >
@@ -840,10 +757,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setActiveInSearchIdx(isDropdownOpen ? null : idx);
-                                  setInHighlightedIdx(0);
-                                }}
+                                onClick={() => setActiveInSearchIdx(isDropdownOpen ? null : idx)}
                                 className="p-0.5 text-slate-400 hover:text-white rounded cursor-pointer"
                                 title="Toggle item dropdown"
                               >
@@ -853,10 +767,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                           </div>
 
                           {isDropdownOpen && (
-                            <div
-                              ref={inDropdownRef}
-                              className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c]/98 backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-cyan-500/15"
-                            >
+                            <div className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c]/98 backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-cyan-500/15">
                               <div className="p-1.5 bg-[#0c2638] text-[10px] font-bold text-cyan-200 flex justify-between items-center sticky top-0">
                                 <span>Select Cable Item ({filteredInItems.length} found)</span>
                                 <button
@@ -881,11 +792,9 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                       <button
                                         key={it.id}
                                         type="button"
-                                        data-ce-in-highlighted={itemIdx === inHighlightedIdx ? 'true' : 'false'}
-                                        onMouseEnter={() => setInHighlightedIdx(itemIdx)}
                                         onClick={() => handleSelectInItem(idx, it)}
                                         className={`w-full text-left p-2 text-xs flex items-center justify-between transition-colors cursor-pointer ${
-                                          itemIdx === inHighlightedIdx ? 'bg-rose-500/20 border-l-4 border-rose-400 font-bold' : 'hover:bg-cyan-500/[0.08]'
+                                          itemIdx === inHighlightedIdx ? 'bg-rose-500/20 font-bold' : 'hover:bg-cyan-500/[0.08]'
                                         }`}
                                       >
                                         <div>
@@ -1140,33 +1049,20 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                 if (!isDropdownOpen) {
                                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                                     e.preventDefault();
-                                    e.stopPropagation();
                                     setActiveOutSearchIdx(idx);
-                                    setOutHighlightedIdx(0);
                                   }
                                   return;
                                 }
                                 if (e.key === 'ArrowDown') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  if (filteredOutItems.length > 0) {
-                                    setOutHighlightedIdx((prev) => (prev + 1) % filteredOutItems.length);
-                                  }
+                                  setOutHighlightedIdx((prev) => (prev + 1) % (filteredOutItems.length || 1));
                                 } else if (e.key === 'ArrowUp') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  if (filteredOutItems.length > 0) {
-                                    setOutHighlightedIdx((prev) => (prev - 1 + filteredOutItems.length) % filteredOutItems.length);
-                                  }
+                                  setOutHighlightedIdx((prev) => (prev - 1 + (filteredOutItems.length || 1)) % (filteredOutItems.length || 1));
                                 } else if (e.key === 'Enter') {
                                   e.preventDefault();
-                                  e.stopPropagation();
-                                  const chosen = filteredOutItems[outHighlightedIdx] || filteredOutItems[0];
-                                  if (chosen) {
-                                    handleSelectOutItem(idx, chosen);
-                                  } else {
-                                    setActiveOutSearchIdx(null);
-                                    outRedInputRefs.current[idx]?.focus();
+                                  if (filteredOutItems[outHighlightedIdx]) {
+                                    handleSelectOutItem(idx, filteredOutItems[outHighlightedIdx]);
                                   }
                                 } else if (e.key === 'Escape') {
                                   e.preventDefault();
@@ -1183,7 +1079,6 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                   onClick={() => {
                                     updateOutLine(idx, { outItemName: '', outItemId: '', outItemCode: '' });
                                     setActiveOutSearchIdx(idx);
-                                    setOutHighlightedIdx(0);
                                   }}
                                   className="text-slate-400 hover:text-white text-xs px-1"
                                 >
@@ -1192,10 +1087,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setActiveOutSearchIdx(isDropdownOpen ? null : idx);
-                                  setOutHighlightedIdx(0);
-                                }}
+                                onClick={() => setActiveOutSearchIdx(isDropdownOpen ? null : idx)}
                                 className="p-0.5 text-slate-400 hover:text-white rounded cursor-pointer"
                                 title="Toggle item dropdown"
                               >
@@ -1205,10 +1097,7 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                           </div>
 
                           {isDropdownOpen && (
-                            <div
-                              ref={outDropdownRef}
-                              className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c]/98 backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto divide-y divide-cyan-500/15 min-w-[580px] sm:min-w-[640px]"
-                            >
+                            <div className="absolute left-0 right-0 top-full mt-1 bg-[#091e2c]/98 backdrop-blur-xl border border-cyan-400/35 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto divide-y divide-cyan-500/15 min-w-[580px] sm:min-w-[640px]">
                               <div className="p-1.5 bg-[#0c2638] text-[10px] font-bold text-cyan-200 flex justify-between items-center sticky top-0 z-10">
                                 <span>Select Cable Item ({filteredOutItems.length} found)</span>
                                 <button
@@ -1275,12 +1164,10 @@ export const ColorExchangeManager: React.FC<ColorExchangeManagerProps> = ({
                                         <button
                                           key={it.id}
                                           type="button"
-                                          data-ce-out-highlighted={itemIdx === outHighlightedIdx ? 'true' : 'false'}
-                                          onMouseEnter={() => setOutHighlightedIdx(itemIdx)}
                                           onClick={() => handleSelectOutItem(idx, it)}
                                           className={`w-full text-left px-2.5 py-2 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                                             itemIdx === outHighlightedIdx
-                                              ? 'bg-emerald-500/20 border-l-4 border-emerald-400 font-bold'
+                                              ? 'bg-emerald-500/20 font-bold'
                                               : validity.isBobinExchange
                                               ? 'bg-purple-500/10 hover:bg-purple-500/20'
                                               : 'hover:bg-cyan-500/[0.08]'

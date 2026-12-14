@@ -16,7 +16,6 @@ import {
   isAccountsOrStaff,
   hasUserTarget,
   isMarketingOfficer,
-  isAdminSalesperson,
   filterBranchesForUser,
   filterSalespersonsByBranch,
   getUserBranch,
@@ -24,8 +23,7 @@ import {
   getUserLoginFilters,
   isFactoryUser,
   isUnwantedSalesCenter,
-  getBranchAddressDetails,
-  partyMatchesBranch
+  getBranchAddressDetails
 } from '../utils/branchAccess';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { resolvePartyAndMarketing } from '../utils/partyAndMarketingResolver';
@@ -35,7 +33,6 @@ import { ExpenseAmountTab } from './ExpenseAmountTab';
 import { DateInputWithPicker } from './DateInputWithPicker';
 import { SalesCenterSearchFilter, SalesCenterOption } from './SalesCenterSearchFilter';
 import { PolyCablesLogo } from './PolyCablesLogo';
-import { useAutoPrintOnOpen } from '../hooks/useAutoPrintOnOpen';
 import { checkCanTakeEntry } from '../utils/cloudConnection';
 import { recordDeletedEntityId, recordDeletedEntityIds, getGlobalDeletedIds, isGloballyDeletedId, getClientSyncId } from '../utils/deletedTracker';
 import {
@@ -435,14 +432,12 @@ interface ExpenseManagerProps {
   onAddBank?: (name: string) => void;
   onDeleteBank?: (name: string) => void;
   onEditBank?: (oldName: string, newName: string) => void;
-  onEditBankShortCode?: (bankName: string, shortCode: string) => void;
   onResetBanks?: () => void;
   accountList?: string[];
   setAccountList?: React.Dispatch<React.SetStateAction<string[]>>;
   onAddAccount?: (name: string) => void;
   onDeleteAccount?: (name: string) => void;
   onEditAccount?: (oldName: string, newName: string) => void;
-  onEditAccountShortCode?: (accountName: string, shortCode: string) => void;
   onResetAccounts?: () => void;
   salespersons: Salesperson[];
   allSalespersons?: Salesperson[];
@@ -549,7 +544,6 @@ interface SearchableComboboxProps {
   onEditItem?: (oldItem: string, newItem: string) => void;
   onOpenManager?: () => void;
   onAdvance?: () => void;
-  onRetreat?: () => void;
   inputRef?: React.RefObject<HTMLInputElement>;
   hideInputBadge?: boolean;
 }
@@ -616,7 +610,6 @@ function SearchableCombobox({
   onEditItem,
   onOpenManager,
   onAdvance,
-  onRetreat,
   inputRef: externalInputRef,
   hideInputBadge = false
 }: SearchableComboboxProps) {
@@ -760,14 +753,7 @@ function SearchableCombobox({
 
   useEffect(() => {
     setHighlightedIndex(0);
-  }, [filtered.length, rawQuery, hasTypedFilter, isOpen]);
-
-  useEffect(() => {
-    if (isOpen && dropdownRef.current) {
-      const el = dropdownRef.current.querySelector('[data-combobox-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [highlightedIndex, isOpen]);
+  }, [filtered.length, rawQuery, hasTypedFilter]);
 
   const exactMatchExists = safeOptions.some(
     (opt) => opt.toLowerCase() === (searchTerm || '').trim().toLowerCase()
@@ -845,17 +831,11 @@ function SearchableCombobox({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!isOpen) {
-      if (e.key === 'ArrowLeft' && onRetreat) {
-        e.preventDefault();
-        e.stopPropagation();
-        onRetreat();
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         setHasTypedFilter(false);
-        setHighlightedIndex(0);
         updateDropdownPosition();
         setIsOpen(true);
         e.preventDefault();
-        e.stopPropagation();
       } else if (e.key === 'Enter') {
         if (onAdvance) {
           e.preventDefault();
@@ -867,28 +847,22 @@ function SearchableCombobox({
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      e.stopPropagation();
       setHighlightedIndex((prev) => (prev < filtered.length - 1 ? prev + 1 : 0));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      e.stopPropagation();
       setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : Math.max(0, filtered.length - 1)));
     } else if (e.key === 'Enter') {
-      if (filtered.length > 0) {
+      if (filtered.length > 0 && filtered[highlightedIndex]) {
         e.preventDefault();
-        e.stopPropagation();
-        handleSelectOption(filtered[highlightedIndex] || filtered[0]);
+        handleSelectOption(filtered[highlightedIndex]);
       } else if (searchTerm.trim() && !exactMatchExists && onAddNew) {
         e.preventDefault();
-        e.stopPropagation();
         handleCreateInline(searchTerm);
       } else if (onAdvance) {
         e.preventDefault();
         onAdvance();
       }
     } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
       setIsOpen(false);
       setHasTypedFilter(false);
     }
@@ -1015,7 +989,6 @@ function SearchableCombobox({
               return (
                 <div
                   key={`${opt}-${idx}`}
-                  data-combobox-highlighted={isHighlighted}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     handleSelectOption(opt);
@@ -1023,12 +996,10 @@ function SearchableCombobox({
                   onClick={() => handleSelectOption(opt)}
                   onMouseEnter={() => setHighlightedIndex(idx)}
                   className={`group p-2.5 text-xs font-medium cursor-pointer flex items-center justify-between transition-colors ${
-                    isHighlighted
-                      ? isSelected
-                        ? 'bg-cyan-500/30 text-white font-extrabold border-l-4 border-cyan-300 ring-1 ring-inset ring-cyan-300/70 pl-2'
-                        : 'bg-cyan-500/20 text-white font-bold border-l-4 border-cyan-400 pl-2'
-                      : isSelected
-                      ? 'bg-cyan-500/15 text-cyan-100 font-extrabold border-l-4 border-cyan-500/60 pl-2'
+                    isSelected
+                      ? 'bg-cyan-500/20 text-cyan-100 font-extrabold border-l-4 border-cyan-400 pl-2'
+                      : isHighlighted
+                      ? 'bg-cyan-500/10 text-white'
                       : 'hover:bg-cyan-500/[0.06] text-slate-200'
                   }`}
                 >
@@ -1295,7 +1266,6 @@ function ExpenseCategoryCombobox({
   const [searchTerm, setSearchTerm] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const localInputRef = useRef<HTMLInputElement>(null);
   const activeInputRef = inputRef || localInputRef;
 
@@ -1375,14 +1345,7 @@ function ExpenseCategoryCombobox({
 
   useEffect(() => {
     setHighlightedIndex(0);
-  }, [filtered.length, rawQuery, isOpen]);
-
-  useEffect(() => {
-    if (isOpen && listRef.current) {
-      const el = listRef.current.querySelector('[data-cat-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [highlightedIndex, isOpen]);
+  }, [filtered.length, rawQuery]);
 
   const handleSelect = (cat: ExpenseCategoryItem) => {
     onChange(cat.name, cat);
@@ -1520,7 +1483,7 @@ function ExpenseCategoryCombobox({
             </span>
           </div>
 
-          <div ref={listRef} className="overflow-y-auto flex-1 divide-y divide-cyan-500/15">
+          <div className="overflow-y-auto flex-1 divide-y divide-cyan-500/15">
             {filtered.length === 0 && !canAddNew && (
               <div className="p-4 text-center text-xs text-slate-400 italic">
                 No matching category found.
@@ -1533,16 +1496,13 @@ function ExpenseCategoryCombobox({
               return (
                 <div
                   key={cat.serial + '-' + cat.name}
-                  data-cat-highlighted={isHighlighted}
                   onClick={() => handleSelect(cat)}
                   onMouseEnter={() => setHighlightedIndex(idx)}
                   className={`p-2.5 text-xs cursor-pointer flex items-center justify-between transition-colors ${
-                    isHighlighted
-                      ? isSelected
-                        ? 'bg-emerald-500/30 text-white font-bold border-l-4 border-emerald-300 ring-1 ring-inset ring-cyan-300/70 pl-2'
-                        : 'bg-cyan-500/20 text-white font-bold border-l-4 border-cyan-400 pl-2'
-                      : isSelected
-                      ? 'bg-emerald-500/15 text-emerald-100 font-bold border-l-4 border-emerald-400 pl-2'
+                    isSelected
+                      ? 'bg-emerald-500/20 text-emerald-100 font-bold border-l-4 border-emerald-400 pl-2'
+                      : isHighlighted
+                      ? 'bg-cyan-500/15 text-white font-medium'
                       : 'hover:bg-cyan-500/[0.06] text-slate-200'
                   }`}
                 >
@@ -1559,7 +1519,6 @@ function ExpenseCategoryCombobox({
 
             {canAddNew && (
               <div
-                data-cat-highlighted={highlightedIndex === filtered.length}
                 onClick={() => handleAddAndSelect(newNameCandidate)}
                 onMouseEnter={() => setHighlightedIndex(filtered.length)}
                 className={`p-3 text-xs cursor-pointer flex items-center justify-between transition-colors border-t border-dashed border-emerald-400/40 ${
@@ -1636,9 +1595,7 @@ function AssignExpenseToSelect({
 }: AssignExpenseToSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [highlightedIdx, setHighlightedIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // Group options into sales centers and users
   const { salesCenters, staffUsers } = useMemo(() => {
@@ -1703,22 +1660,6 @@ function AssignExpenseToSelect({
         u.subtitle.toLowerCase().includes(q)
     );
   }, [staffUsers, searchTerm]);
-
-  const combinedOptions = useMemo(
-    () => [...filteredCenters.map((c) => c.name), ...filteredUsers.map((u) => u.name)],
-    [filteredCenters, filteredUsers]
-  );
-
-  useEffect(() => {
-    setHighlightedIdx(0);
-  }, [searchTerm, combinedOptions.length, isOpen]);
-
-  useEffect(() => {
-    if (isOpen && listRef.current) {
-      const el = listRef.current.querySelector('[data-assign-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [highlightedIdx, isOpen]);
 
   // Click/touch outside or Escape to close
   useEffect(() => {
@@ -1837,35 +1778,17 @@ function AssignExpenseToSelect({
                 type="text"
                 autoFocus
                 value={searchTerm}
-                onChange={(e) => {
-                  setSearchTerm(e.target.value);
-                  setHighlightedIdx(0);
-                }}
+                onChange={(e) => setSearchTerm(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
+                  if (e.key === 'Enter') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    if (combinedOptions.length > 0) {
-                      setHighlightedIdx((prev) => (prev + 1) % combinedOptions.length);
-                    }
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (combinedOptions.length > 0) {
-                      setHighlightedIdx((prev) => (prev - 1 + combinedOptions.length) % combinedOptions.length);
-                    }
-                  } else if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const chosen = combinedOptions[highlightedIdx] || combinedOptions[0];
-                    if (chosen) {
-                      handleSelect(chosen);
+                    const topMatch = filteredCenters[0]?.name || filteredUsers[0]?.name;
+                    if (topMatch) {
+                      handleSelect(topMatch);
                     } else if (searchTerm.trim()) {
                       handleSelect(searchTerm.trim());
                     }
                   } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
                     setIsOpen(false);
                   }
                 }}
@@ -1885,7 +1808,7 @@ function AssignExpenseToSelect({
           </div>
 
           {/* List of Centers & Users */}
-          <div ref={listRef} className="max-h-64 overflow-y-auto divide-y divide-cyan-500/15">
+          <div className="max-h-64 overflow-y-auto divide-y divide-cyan-500/15">
             {/* Sales Centers Group */}
             {filteredCenters.length > 0 && (
               <div className="p-1.5">
@@ -1899,22 +1822,15 @@ function AssignExpenseToSelect({
                   </span>
                 </div>
                 <div className="space-y-0.5 mt-0.5">
-                  {filteredCenters.map((center, cIdx) => {
+                  {filteredCenters.map((center) => {
                     const isSelected = value.toLowerCase() === center.name.toLowerCase();
-                    const isHighlighted = highlightedIdx === cIdx;
                     return (
                       <button
                         key={center.id}
                         type="button"
-                        data-assign-highlighted={isHighlighted}
-                        onMouseEnter={() => setHighlightedIdx(cIdx)}
                         onClick={() => handleSelect(center.name)}
                         className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
-                          isHighlighted
-                            ? 'bg-cyan-500/25 text-white ring-1 ring-inset ring-cyan-300/70'
-                            : isSelected
-                            ? activeBg
-                            : 'hover:bg-cyan-500/10 text-slate-200'
+                          isSelected ? activeBg : 'hover:bg-cyan-500/10 text-slate-200'
                         }`}
                       >
                         <div className="truncate">
@@ -1942,23 +1858,15 @@ function AssignExpenseToSelect({
                   </span>
                 </div>
                 <div className="space-y-0.5 mt-0.5">
-                  {filteredUsers.map((user, uIdx) => {
-                    const flatIdx = filteredCenters.length + uIdx;
+                  {filteredUsers.map((user) => {
                     const isSelected = value.toLowerCase() === user.name.toLowerCase();
-                    const isHighlighted = highlightedIdx === flatIdx;
                     return (
                       <button
                         key={user.id}
                         type="button"
-                        data-assign-highlighted={isHighlighted}
-                        onMouseEnter={() => setHighlightedIdx(flatIdx)}
                         onClick={() => handleSelect(user.name)}
                         className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
-                          isHighlighted
-                            ? 'bg-cyan-500/25 text-white ring-1 ring-inset ring-cyan-300/70'
-                            : isSelected
-                            ? activeBg
-                            : 'hover:bg-cyan-500/10 text-slate-200'
+                          isSelected ? activeBg : 'hover:bg-cyan-500/10 text-slate-200'
                         }`}
                       >
                         <div className="truncate">
@@ -2581,8 +2489,6 @@ export function EditCollectionMrModalDialog({
   const [partySearchQuery, setPartySearchQuery] = useState<string>(collection.partyName || '');
   const [isPartyDropdownOpen, setIsPartyDropdownOpen] = useState<boolean>(false);
   const [partyHighlightIdx, setPartyHighlightIdx] = useState<number>(0);
-  const editPartyContainerRef = useRef<HTMLDivElement>(null);
-  const editPartyDropdownRef = useRef<HTMLDivElement>(null);
   const [entityName, setEntityName] = useState<string>(collection.entityName || 'Madhupur Sales Center');
   const [paymentType, setPaymentType] = useState<'cash' | 'cheque'>(collection.paymentType || 'cash');
   const [amount, setAmount] = useState<number | string>(collection.amount || 0);
@@ -2603,31 +2509,6 @@ export function EditCollectionMrModalDialog({
       return pName.includes(q) || pAddr.includes(q) || pPhone.includes(q) || pSp.includes(q);
     });
   }, [parties, partySearchQuery]);
-
-  useEffect(() => {
-    setPartyHighlightIdx(0);
-  }, [partySearchQuery, filteredParties.length, isPartyDropdownOpen]);
-
-  useEffect(() => {
-    if (isPartyDropdownOpen && editPartyDropdownRef.current) {
-      const el = editPartyDropdownRef.current.querySelector('[data-edit-party-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [partyHighlightIdx, isPartyDropdownOpen]);
-
-  useEffect(() => {
-    const handleOutside = (e: MouseEvent | TouchEvent) => {
-      if (editPartyContainerRef.current && !editPartyContainerRef.current.contains(e.target as Node)) {
-        setIsPartyDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('touchstart', handleOutside);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('touchstart', handleOutside);
-    };
-  }, []);
 
   const handleSelectParty = (p: Party) => {
     setPartyName(p.name);
@@ -2710,7 +2591,7 @@ export function EditCollectionMrModalDialog({
               <label className="font-bold text-slate-300 block">Party / Customer Name *:</label>
               <span className="text-[10px] text-slate-400 font-medium">Dynamic searchable list</span>
             </div>
-            <div ref={editPartyContainerRef} className="relative">
+            <div className="relative">
               <input
                 type="text"
                 value={partySearchQuery}
@@ -2720,44 +2601,7 @@ export function EditCollectionMrModalDialog({
                   setIsPartyDropdownOpen(true);
                   setPartyHighlightIdx(0);
                 }}
-                onFocus={() => {
-                  setIsPartyDropdownOpen(true);
-                  setPartyHighlightIdx(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!isPartyDropdownOpen) {
-                      setIsPartyDropdownOpen(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                    }
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!isPartyDropdownOpen) {
-                      setIsPartyDropdownOpen(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                    }
-                  } else if (e.key === 'Enter') {
-                    if (isPartyDropdownOpen && filteredParties.length > 0) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
-                      if (chosen) handleSelectParty(chosen);
-                    }
-                  } else if (e.key === 'Escape') {
-                    if (isPartyDropdownOpen) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setIsPartyDropdownOpen(false);
-                    }
-                  }
-                }}
+                onFocus={() => setIsPartyDropdownOpen(true)}
                 placeholder="Type party name to search..."
                 required
                 className="w-full p-2 pr-14 border border-cyan-500/30 rounded-lg text-xs font-bold text-white bg-[#061520] placeholder-slate-400 focus:ring-2 focus:ring-cyan-400 focus:outline-none"
@@ -2770,7 +2614,6 @@ export function EditCollectionMrModalDialog({
                       setPartyName('');
                       setPartySearchQuery('');
                       setIsPartyDropdownOpen(true);
-                      setPartyHighlightIdx(0);
                     }}
                     className="p-1 text-slate-400 hover:text-rose-300 rounded cursor-pointer"
                     title="Clear party input"
@@ -2780,11 +2623,7 @@ export function EditCollectionMrModalDialog({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const nextOpen = !isPartyDropdownOpen;
-                    if (nextOpen) setPartyHighlightIdx(0);
-                    setIsPartyDropdownOpen(nextOpen);
-                  }}
+                  onClick={() => setIsPartyDropdownOpen(!isPartyDropdownOpen)}
                   className="p-1 text-slate-400 hover:text-cyan-300 rounded cursor-pointer"
                   title="Toggle party dropdown"
                 >
@@ -2794,10 +2633,7 @@ export function EditCollectionMrModalDialog({
 
               {/* Dropdown Popup */}
               {isPartyDropdownOpen && (
-                <div
-                  ref={editPartyDropdownRef}
-                  className="absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto bg-[#081c29] border border-cyan-500/35 rounded-xl shadow-2xl z-50 text-xs divide-y divide-cyan-500/15 text-white"
-                >
+                <div className="absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto bg-[#081c29] border border-cyan-500/35 rounded-xl shadow-2xl z-50 text-xs divide-y divide-cyan-500/15 text-white">
                   <div className="p-2 bg-[#0c2638] font-bold text-[10px] text-cyan-200 uppercase flex justify-between items-center sticky top-0 z-10 border-b border-cyan-500/25">
                     <span>Parties ({filteredParties.length} found)</span>
                     <button
@@ -2815,24 +2651,17 @@ export function EditCollectionMrModalDialog({
                   ) : (
                     filteredParties.map((p, idx) => {
                       const isSelected = partyName.trim().toLowerCase() === p.name.trim().toLowerCase();
-                      const isHighlighted = partyHighlightIdx === idx;
                       return (
                         <button
                           key={p.id ? `${p.id}-${idx}` : `party-${idx}`}
                           type="button"
-                          data-edit-party-highlighted={isHighlighted}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleSelectParty(p);
-                          }}
+                          onClick={() => handleSelectParty(p)}
                           onMouseEnter={() => setPartyHighlightIdx(idx)}
                           className={`w-full text-left p-2.5 flex items-center justify-between cursor-pointer transition-colors ${
-                            isHighlighted
-                              ? isSelected
-                                ? 'bg-cyan-500/30 text-white font-bold border-l-4 border-cyan-300 ring-1 ring-inset ring-cyan-300/70'
-                                : 'bg-cyan-500/20 text-white font-bold border-l-4 border-cyan-400'
-                              : isSelected
-                              ? 'bg-cyan-500/15 text-cyan-100 font-bold border-l-4 border-cyan-500/60'
+                            isSelected
+                              ? 'bg-cyan-500/20 text-cyan-100 font-bold border-l-4 border-cyan-400'
+                              : partyHighlightIdx === idx
+                              ? 'bg-cyan-500/10 font-semibold text-white'
                               : 'hover:bg-cyan-500/[0.06] text-slate-200'
                           }`}
                         >
@@ -3302,14 +3131,12 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   onAddBank: propsOnAddBank,
   onDeleteBank: propsOnDeleteBank,
   onEditBank: propsOnEditBank,
-  onEditBankShortCode,
   onResetBanks: propsOnResetBanks,
   accountList: propsAccountList,
   setAccountList: propsSetAccountList,
   onAddAccount: propsOnAddAccount,
   onDeleteAccount: propsOnDeleteAccount,
   onEditAccount: propsOnEditAccount,
-  onEditAccountShortCode,
   onResetAccounts: propsOnResetAccounts,
   salespersons,
   allSalespersons,
@@ -3573,11 +3400,11 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
+        if (Array.isArray(parsed) && parsed.length > 0) {
           const sanitized = parsed
             .map((item: any) => (typeof item === 'string' ? item : (item?.name || item?.bankName || '')).trim())
             .filter((item) => !isInvalidBankOrAccount(item));
-          if (parsed.length === 0 || sanitized.length > 0) return sanitized;
+          if (sanitized.length > 0) return sanitized;
         }
       } catch (e) {}
     }
@@ -3588,11 +3415,11 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
+        if (Array.isArray(parsed) && parsed.length > 0) {
           const sanitized = parsed
             .map((item: any) => (typeof item === 'string' ? item : (item?.name || item?.accountName || '')).trim())
             .filter((item) => !isInvalidBankOrAccount(item));
-          if (parsed.length === 0 || sanitized.length > 0) return sanitized;
+          if (sanitized.length > 0) return sanitized;
         }
       } catch (e) {}
     }
@@ -3603,19 +3430,19 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   const rawAccountList = propsAccountList || localAccountList;
 
   const bankList = useMemo(() => {
-    if (!Array.isArray(rawBankList)) return DEFAULT_BANKS;
+    if (!Array.isArray(rawBankList) || rawBankList.length === 0) return DEFAULT_BANKS;
     const sanitized = rawBankList
       .map((b: any) => (typeof b === 'string' ? b : (b?.name || b?.bankName || '')).trim())
       .filter((b) => !isInvalidBankOrAccount(b));
-    return rawBankList.length === 0 || sanitized.length > 0 ? sanitized : DEFAULT_BANKS;
+    return sanitized.length > 0 ? sanitized : DEFAULT_BANKS;
   }, [rawBankList]);
 
   const accountList = useMemo(() => {
-    if (!Array.isArray(rawAccountList)) return DEFAULT_ACCOUNTS;
+    if (!Array.isArray(rawAccountList) || rawAccountList.length === 0) return DEFAULT_ACCOUNTS;
     const sanitized = rawAccountList
       .map((a: any) => (typeof a === 'string' ? a : (a?.name || a?.accountName || '')).trim())
       .filter((a) => !isInvalidBankOrAccount(a));
-    return rawAccountList.length === 0 || sanitized.length > 0 ? sanitized : DEFAULT_ACCOUNTS;
+    return sanitized.length > 0 ? sanitized : DEFAULT_ACCOUNTS;
   }, [rawAccountList]);
 
   const toSafeStr = (v: any) => (typeof v === 'string' ? v : (v?.name || v?.bankName || v?.accountName || String(v || ''))).trim();
@@ -3924,7 +3751,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
 
     effectiveAllSalespersons.forEach((sp) => {
       if (!sp || !sp.name || !sp.name.trim()) return;
-      if (isAdminSalesperson(sp)) return;
       const cleanName = sp.name.trim();
       const lower = cleanName.toLowerCase();
       if (seenUsers.has(lower)) return;
@@ -3960,10 +3786,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
       const eName = (exp.entityName || (exp as any).assignedEntity || '').trim();
       if (!eName) return;
       const eLow = eName.toLowerCase();
-      const matchedSalesperson = effectiveAllSalespersons.find(
-        (sp) => sp.name.trim().toLowerCase() === eLow
-      );
-      if (matchedSalesperson && isAdminSalesperson(matchedSalesperson)) return;
       if (seenUsers.has(eLow) || branchNamesSet.has(cleanSalesCenterName(eName))) return;
       if (options.some((o) => o.value.toLowerCase() === eLow || o.value.toLowerCase() === cleanSalesCenterName(eName).toLowerCase())) return;
       seenUsers.add(eLow);
@@ -4744,30 +4566,11 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
 
   const isUserSalesCenterFixed = Boolean(userFixedSalesCenter);
 
-  const collectionEntryParties = useMemo(() => {
-    if (!isUserSalesCenterFixed || !userFixedSalesCenter) return parties || [];
-    const fixedBranch = effectiveAllBranches.find(
-      (branch) =>
-        cleanSalesCenterName(branch.name).toLowerCase() ===
-        cleanSalesCenterName(userFixedSalesCenter).toLowerCase()
-    );
-    const targetBranch = fixedBranch?.id || userFixedSalesCenter;
-    return (parties || []).filter((party) =>
-      partyMatchesBranch(party, targetBranch, effectiveAllBranches, effectiveAllSalespersons)
-    );
-  }, [
-    parties,
-    isUserSalesCenterFixed,
-    userFixedSalesCenter,
-    effectiveAllBranches,
-    effectiveAllSalespersons
-  ]);
-
   // Resolve a party's assigned Sales Center by party name
-  const resolvePartySalesCenter = (partyNameVal: string, selectedParty?: Party): string => {
+  const resolvePartySalesCenter = (partyNameVal: string): string => {
     const cleanP = cleanSelectedPartyName(partyNameVal || '').trim().toLowerCase();
     if (!cleanP) return '';
-    const matchedParty = selectedParty || (parties || []).find(
+    const matchedParty = (parties || []).find(
       (p) => p.name.trim().toLowerCase() === cleanP || p.name.trim().toLowerCase() === (partyNameVal || '').trim().toLowerCase()
     );
     if (!matchedParty) return '';
@@ -4849,12 +4652,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
     setMrPartyRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
   };
 
-  const handleUpdateMrPartyRow = (
-    id: string,
-    field: keyof PartyCollectionEntryRow,
-    value: string,
-    selectedParty?: Party
-  ) => {
+  const handleUpdateMrPartyRow = (id: string, field: keyof PartyCollectionEntryRow, value: string) => {
     const finalVal = field === 'partyName' ? cleanSelectedPartyName(value) : value;
     const next = mrPartyRows.map((r) => (r.id === id ? { ...r, [field]: finalVal } : r));
     setMrPartyRows(next);
@@ -4864,7 +4662,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
       } else {
         // Party-wise Sales Center auto-fixed based on matched party (row 0 or active edited row)
         const targetPartyName = finalVal.trim() ? finalVal : (next[0]?.partyName || '');
-        const partyCenter = resolvePartySalesCenter(targetPartyName, selectedParty);
+        const partyCenter = resolvePartySalesCenter(targetPartyName);
         if (partyCenter) {
           setMrEntity(partyCenter);
           setMrPartyFixedBranch(partyCenter);
@@ -4952,9 +4750,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   const [isMrPartyDropdownOpen, setIsMrPartyDropdownOpen] = useState<boolean>(false);
   const [isShowingAllMrParties, setIsShowingAllMrParties] = useState<boolean>(false);
   const [mrPartyHighlightIdx, setMrPartyHighlightIdx] = useState<number>(0);
-  const [activeMrRowPartyIdx, setActiveMrRowPartyIdx] = useState<number | null>(null);
-  const [mrRowPartyHighlightIdx, setMrRowPartyHighlightIdx] = useState<number>(0);
-  const mrRowPartyDropdownRef = useRef<HTMLDivElement>(null);
 
   // Close MR party dropdown on click/touch outside or Escape
   useEffect(() => {
@@ -4964,14 +4759,10 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
       if (!target.closest('.collection-entry-party-container')) {
         setIsMrPartyDropdownOpen(false);
       }
-      if (!target.closest('.mr-party-row-container')) {
-        setActiveMrRowPartyIdx(null);
-      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsMrPartyDropdownOpen(false);
-        setActiveMrRowPartyIdx(null);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -4984,39 +4775,24 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (activeMrRowPartyIdx !== null && mrRowPartyDropdownRef.current) {
-      const el = mrRowPartyDropdownRef.current.querySelector('[data-mr-party-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [mrRowPartyHighlightIdx, activeMrRowPartyIdx]);
-
   const filteredMrParties = React.useMemo(() => {
     if (isShowingAllMrParties || !mrPartySearchQuery.trim()) {
-      return collectionEntryParties;
+      return parties || [];
     }
     const q = mrPartySearchQuery.toLowerCase().trim();
-    return collectionEntryParties.filter(
+    return (parties || []).filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         (p.address && p.address.toLowerCase().includes(q)) ||
         (p.mobile && p.mobile.toLowerCase().includes(q))
     );
-  }, [collectionEntryParties, mrPartySearchQuery, isShowingAllMrParties]);
+  }, [parties, mrPartySearchQuery, isShowingAllMrParties]);
 
   // Dynamic Party Filter States
   const [filterParty, setFilterParty] = useState<string>('All');
   const [partySearchInput, setPartySearchInput] = useState<string>('');
   const [isPartyDropdownOpen, setIsPartyDropdownOpen] = useState<boolean>(false);
   const [partyFilterHighlightIdx, setPartyFilterHighlightIdx] = useState<number>(0);
-  const partyFilterDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (isPartyDropdownOpen && partyFilterDropdownRef.current) {
-      const el = partyFilterDropdownRef.current.querySelector('[data-party-filter-highlighted="true"]') as HTMLElement | null;
-      if (el) el.scrollIntoView({ block: 'nearest' });
-    }
-  }, [partyFilterHighlightIdx, isPartyDropdownOpen]);
 
   // Dynamic list of unique party options for the "By Party" filter box
   const allPartyOptions = React.useMemo(() => {
@@ -5188,8 +4964,8 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   // Party Selection Handler with Auto-Select for Assigned Account / Person
   const handlePartySelect = (selectedName: string) => {
     setMrPartyName(selectedName);
-    if (selectedName && selectedName !== 'Custom...' && collectionEntryParties.length > 0) {
-      const partyMatches = collectionEntryParties.filter(
+    if (selectedName && selectedName !== 'Custom...' && parties) {
+      const partyMatches = parties.filter(
         (p) => p.name.trim().toLowerCase() === selectedName.trim().toLowerCase()
       );
       const matchedParty =
@@ -9400,14 +9176,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
   const handlePrintReport = () => {
     setShowReportPrintPreviewModal(true);
   };
-  useAutoPrintOnOpen(
-    showReportPrintPreviewModal,
-    () => triggerAutoConfiguredPrint('report', { paperPreset: 'a4' })
-  );
-  useAutoPrintOnOpen(
-    showDirectoryPrintPreviewModal,
-    () => triggerAutoConfiguredPrint('report', { paperPreset: 'a4' })
-  );
 
   // Render Party Filter Box with explicit Back / Close system (supports dynamic search, keyboard navigation & dark theme)
   const PartyFilterControl = ({ dark = false }: { dark?: boolean }) => {
@@ -9466,39 +9234,30 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                 if (!isPartyDropdownOpen) {
                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault();
-                    e.stopPropagation();
                     setIsPartyDropdownOpen(true);
-                    setPartyFilterHighlightIdx(0);
                   }
                   return;
                 }
-                const hasSearchQuery = Boolean(partySearchInput.trim());
-                const totalItems = filteredParties.length + 1; // filtered parties + "All Parties"
+                const totalItems = filteredParties.length + 1; // +1 for "All Parties"
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
-                  e.stopPropagation();
                   setPartyFilterHighlightIdx((prev) => (prev + 1) % totalItems);
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault();
-                  e.stopPropagation();
                   setPartyFilterHighlightIdx((prev) => (prev - 1 + totalItems) % totalItems);
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
-                  e.stopPropagation();
-                  if (hasSearchQuery && filteredParties.length > 0) {
-                    if (partyFilterHighlightIdx < filteredParties.length) {
-                      handleSelectParty(filteredParties[partyFilterHighlightIdx]);
+                  if (partyFilterHighlightIdx === 0) {
+                    if (partySearchInput.trim() && filteredParties.length > 0) {
+                      handleSelectParty(filteredParties[0]);
                     } else {
                       handleSelectParty('All');
                     }
-                  } else if (partyFilterHighlightIdx === 0) {
-                    handleSelectParty('All');
                   } else if (filteredParties[partyFilterHighlightIdx - 1]) {
                     handleSelectParty(filteredParties[partyFilterHighlightIdx - 1]);
                   }
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
-                  e.stopPropagation();
                   setIsPartyDropdownOpen(false);
                 }
               }}
@@ -9519,11 +9278,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  const nextOpen = !isPartyDropdownOpen;
-                  if (nextOpen) setPartyFilterHighlightIdx(0);
-                  setIsPartyDropdownOpen(nextOpen);
-                }}
+                onClick={() => setIsPartyDropdownOpen(!isPartyDropdownOpen)}
                 className="absolute right-1 text-slate-400 hover:text-purple-400 p-0.5 rounded cursor-pointer"
               >
                 <ChevronDown className={`w-3 h-3 transition-transform ${isPartyDropdownOpen ? 'rotate-180 text-purple-400' : ''}`} />
@@ -9551,10 +9306,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
               className="fixed inset-0 z-30"
               onClick={() => setIsPartyDropdownOpen(false)}
             />
-            <div
-              ref={partyFilterDropdownRef}
-              className="absolute z-40 left-0 right-0 mt-1 max-h-64 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 text-xs font-medium divide-y divide-slate-800 text-white w-full sm:min-w-[280px] max-w-[calc(100vw-2rem)]"
-            >
+            <div className="absolute z-40 left-0 right-0 mt-1 max-h-64 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1 text-xs font-medium divide-y divide-slate-800 text-white w-full sm:min-w-[280px] max-w-[calc(100vw-2rem)]">
               <div className="p-1.5 bg-slate-800 flex items-center justify-between text-[10px] font-bold text-slate-300 sticky top-0 z-10">
                 <span>Parties ({filteredParties.length} found)</span>
                 <button
@@ -9566,43 +9318,35 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                   <X className="w-3 h-3" />
                 </button>
               </div>
-              {!(partySearchInput.trim() && filteredParties.length > 0) && (
-                <button
-                  type="button"
-                  data-party-filter-highlighted={partyFilterHighlightIdx === 0}
-                  onMouseEnter={() => setPartyFilterHighlightIdx(0)}
-                  onClick={() => handleSelectParty('All')}
-                  className={`w-full text-left px-3 py-1.5 hover:bg-slate-800 font-bold text-purple-300 flex items-center justify-between cursor-pointer ${
-                    partyFilterHighlightIdx === 0 ? 'bg-purple-600/25 ring-1 ring-inset ring-purple-400 text-white' : ''
-                  }`}
-                >
-                  <span>-- All Parties (Back to Full List) --</span>
-                  {filterParty === 'All' && <Check className="w-3.5 h-3.5 text-purple-400" />}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleSelectParty('All')}
+                className={`w-full text-left px-3 py-1.5 hover:bg-slate-800 font-bold text-purple-300 flex items-center justify-between cursor-pointer ${
+                  partyFilterHighlightIdx === 0 ? 'bg-slate-800 ring-1 ring-inset ring-purple-500' : ''
+                }`}
+              >
+                <span>-- All Parties (Back to Full List) --</span>
+                {filterParty === 'All' && <Check className="w-3.5 h-3.5 text-purple-400" />}
+              </button>
               {filteredParties.length === 0 ? (
                 <div className="p-3 text-center text-slate-400 text-xs italic">
                   No parties matching "{partySearchInput}"
                 </div>
               ) : (
                 filteredParties.map((partyName, pIdx) => {
-                  const hasQuery = Boolean(partySearchInput.trim());
-                  const optionIndex = hasQuery ? pIdx : pIdx + 1;
-                  const isHighlighted = partyFilterHighlightIdx === optionIndex;
+                  const isHighlighted = partyFilterHighlightIdx === pIdx + 1;
                   const isSelected = filterParty === partyName;
                   return (
                     <button
                       key={`${partyName}-${pIdx}`}
                       type="button"
-                      data-party-filter-highlighted={isHighlighted}
-                      onMouseEnter={() => setPartyFilterHighlightIdx(optionIndex)}
                       onClick={() => handleSelectParty(partyName)}
-                      className={`w-full text-left px-3 py-1.5 transition-colors flex items-center justify-between cursor-pointer ${
-                        isHighlighted
-                          ? 'bg-purple-600/30 text-white font-bold ring-1 ring-inset ring-purple-400'
-                          : isSelected
+                      className={`w-full text-left px-3 py-1.5 hover:bg-slate-800 transition-colors flex items-center justify-between cursor-pointer ${
+                        isSelected
                           ? 'bg-purple-950/70 font-extrabold text-purple-300'
-                          : 'hover:bg-slate-800 text-slate-200'
+                          : isHighlighted
+                          ? 'bg-slate-800/80 text-white'
+                          : 'text-slate-200'
                       }`}
                     >
                       <span className="truncate">{partyName}</span>
@@ -9610,20 +9354,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                     </button>
                   );
                 })
-              )}
-              {partySearchInput.trim() && filteredParties.length > 0 && (
-                <button
-                  type="button"
-                  data-party-filter-highlighted={partyFilterHighlightIdx === filteredParties.length}
-                  onMouseEnter={() => setPartyFilterHighlightIdx(filteredParties.length)}
-                  onClick={() => handleSelectParty('All')}
-                  className={`w-full text-left px-3 py-1.5 hover:bg-slate-800 font-bold text-purple-300 flex items-center justify-between cursor-pointer ${
-                    partyFilterHighlightIdx === filteredParties.length ? 'bg-purple-600/25 ring-1 ring-inset ring-purple-400 text-white' : ''
-                  }`}
-                >
-                  <span>-- All Parties (Back to Full List) --</span>
-                  {filterParty === 'All' && <Check className="w-3.5 h-3.5 text-purple-400" />}
-                </button>
               )}
             </div>
           </>
@@ -10725,7 +10455,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
 
               {/* Datalist for party autocomplete */}
               <datalist id="party-collection-options">
-                {collectionEntryParties.map((p) => (
+                {parties.map((p) => (
                   <option key={p.id} value={p.name}>
                     {p.address ? `${p.name} — ${p.address}` : p.name}
                   </option>
@@ -10752,25 +10482,11 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
 
                 {mrPartyRows.map((row, idx) => {
                   const cleanRowName = cleanSelectedPartyName(row.partyName);
-                  const matchedParty = collectionEntryParties.find(
+                  const matchedParty = parties.find(
                     (p) =>
                       p.name.trim().toLowerCase() === cleanRowName.trim().toLowerCase() ||
                       p.name.trim().toLowerCase() === row.partyName.trim().toLowerCase()
                   );
-                  const rowQuery = row.partyName.trim().toLowerCase();
-                  const rowFilteredParties = (
-                    !rowQuery
-                      ? collectionEntryParties
-                      : collectionEntryParties.filter(
-                          (p) =>
-                            (p.name || '').toLowerCase().includes(rowQuery) ||
-                            (p.address || '').toLowerCase().includes(rowQuery) ||
-                            (p.phone || '').toLowerCase().includes(rowQuery) ||
-                            (p.mobile || '').toLowerCase().includes(rowQuery) ||
-                            (p.salespersonName || '').toLowerCase().includes(rowQuery)
-                        )
-                  ).slice(0, 40);
-                  const isRowDropdownOpen = activeMrRowPartyIdx === idx;
 
                   return (
                     <div
@@ -10790,125 +10506,24 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                           </label>
                         </div>
                         <div className="flex-1 min-w-0 flex items-center gap-2">
-                          <div className="flex-1 min-w-0 relative mr-party-row-container">
-                            <div className="flex items-center border-b border-dotted border-cyan-400/60 focus-within:border-amber-400">
-                              <input
-                                id={`mr-party-input-${idx}`}
-                                ref={idx === 0 ? mrPartyInputRef : undefined}
-                                type="text"
-                                autoComplete="off"
-                                value={row.partyName}
-                                onChange={(e) => {
-                                  handleUpdateMrPartyRow(row.id, 'partyName', e.target.value);
-                                  setActiveMrRowPartyIdx(idx);
-                                  setMrRowPartyHighlightIdx(0);
-                                }}
-                                onFocus={() => {
-                                  setActiveMrRowPartyIdx(idx);
-                                  setMrRowPartyHighlightIdx(0);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'ArrowDown') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    if (!isRowDropdownOpen) {
-                                      setActiveMrRowPartyIdx(idx);
-                                      setMrRowPartyHighlightIdx(0);
-                                    } else if (rowFilteredParties.length > 0) {
-                                      setMrRowPartyHighlightIdx((prev) => Math.min(prev + 1, rowFilteredParties.length - 1));
-                                    }
-                                  } else if (e.key === 'ArrowUp') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    if (!isRowDropdownOpen) {
-                                      setActiveMrRowPartyIdx(idx);
-                                      setMrRowPartyHighlightIdx(0);
-                                    } else if (rowFilteredParties.length > 0) {
-                                      setMrRowPartyHighlightIdx((prev) => Math.max(prev - 1, 0));
-                                    }
-                                  } else if (e.key === 'Escape') {
-                                    if (isRowDropdownOpen) {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setActiveMrRowPartyIdx(null);
-                                    }
-                                  } else if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    if (isRowDropdownOpen && rowFilteredParties.length > 0) {
-                                      const chosen = rowFilteredParties[mrRowPartyHighlightIdx] || rowFilteredParties[0];
-                                      if (chosen) {
-                                        handleUpdateMrPartyRow(row.id, 'partyName', chosen.name, chosen);
-                                      }
-                                    }
-                                    setActiveMrRowPartyIdx(null);
-                                    setTimeout(() => {
-                                      document.getElementById(`mr-amount-input-${idx}`)?.focus();
-                                    }, 20);
-                                  }
-                                }}
-                                placeholder="Type or select customer / party name..."
-                                className="w-full bg-transparent px-2 py-1 text-sm font-extrabold text-white placeholder-slate-500 focus:outline-none"
-                                required
-                              />
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                onClick={() => {
-                                  const nextOpen = isRowDropdownOpen ? null : idx;
-                                  setActiveMrRowPartyIdx(nextOpen);
-                                  if (nextOpen !== null) setMrRowPartyHighlightIdx(0);
-                                }}
-                                className="p-1 text-cyan-300/70 hover:text-cyan-200 cursor-pointer shrink-0"
-                                title="Toggle party list"
-                              >
-                                <ChevronDown className={`w-4 h-4 transition-transform ${isRowDropdownOpen ? 'rotate-180' : ''}`} />
-                              </button>
-                            </div>
-
-                            {isRowDropdownOpen && rowFilteredParties.length > 0 && (
-                              <div
-                                ref={mrRowPartyDropdownRef}
-                                className="absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto bg-[#081c29] border border-cyan-500/40 rounded-xl shadow-2xl z-50 divide-y divide-cyan-500/15 text-xs"
-                              >
-                                {rowFilteredParties.map((p, pIdx) => {
-                                  const isHighlighted = mrRowPartyHighlightIdx === pIdx;
-                                  const isSelected = row.partyName.trim().toLowerCase() === p.name.trim().toLowerCase();
-                                  return (
-                                    <button
-                                      key={p.id || `${p.name}-${pIdx}`}
-                                      type="button"
-                                      data-mr-party-highlighted={isHighlighted}
-                                      onMouseDown={(e) => {
-                                        e.preventDefault();
-                                        handleUpdateMrPartyRow(row.id, 'partyName', p.name, p);
-                                        setActiveMrRowPartyIdx(null);
-                                        setTimeout(() => {
-                                          document.getElementById(`mr-amount-input-${idx}`)?.focus();
-                                        }, 20);
-                                      }}
-                                      onMouseEnter={() => setMrRowPartyHighlightIdx(pIdx)}
-                                      className={`w-full text-left px-3 py-2 flex items-center justify-between cursor-pointer transition-colors ${
-                                        isHighlighted
-                                          ? 'bg-cyan-500/25 text-white font-bold border-l-4 border-cyan-400'
-                                          : isSelected
-                                          ? 'bg-emerald-500/15 text-emerald-200 font-bold'
-                                          : 'hover:bg-cyan-500/10 text-slate-200'
-                                      }`}
-                                    >
-                                      <div className="min-w-0">
-                                        <div className="font-bold text-white truncate">{p.name}</div>
-                                        <div className="text-[10px] text-slate-400 truncate">
-                                          {p.address || 'No address'} {p.salespersonName ? `• ${p.salespersonName}` : ''} {p.branchName ? `• ${p.branchName}` : ''}
-                                        </div>
-                                      </div>
-                                      {isSelected && <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0 ml-2" />}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-
+                          <div className="flex-1 min-w-0">
+                            <input
+                              id={`mr-party-input-${idx}`}
+                              ref={idx === 0 ? mrPartyInputRef : undefined}
+                              type="text"
+                              list="party-collection-options"
+                              value={row.partyName}
+                              onChange={(e) => handleUpdateMrPartyRow(row.id, 'partyName', e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  document.getElementById(`mr-amount-input-${idx}`)?.focus();
+                                }
+                              }}
+                              placeholder="Type or select customer / party name..."
+                              className="w-full bg-transparent border-b border-dotted border-cyan-400/60 px-2 py-1 text-sm font-extrabold text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                              required
+                            />
                             {matchedParty && (
                               <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-2.5 pt-1">
                                 {matchedParty.address && <span>📍 {matchedParty.address}</span>}
@@ -11042,7 +10657,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                               </optgroup>
                               {!isUserSalesCenterFixed && !mrPartyFixedBranch && (
                                 <optgroup label="Assigned Salespersons / Officers">
-                                  {salespersons.filter((sp) => !isAdminSalesperson(sp)).map((sp) => (
+                                  {salespersons.map((sp) => (
                                     <option key={sp.id} value={sp.name}>
                                       {sp.name}
                                     </option>
@@ -11198,7 +10813,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                           } else if (e.key === 'Enter') {
                             e.preventDefault();
                             setMrPaymentType('cheque');
-                            setTimeout(() => mrBankInputRef.current?.focus(), 20);
+                            document.getElementById('mr-save-submit-btn')?.focus();
                           }
                         }}
                         className={`py-1.5 px-3 rounded-md text-xs font-bold flex items-center space-x-1.5 transition-all cursor-pointer ${
@@ -11262,7 +10877,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                         entityLabel="Bank"
                         inputRef={mrBankInputRef}
                         onAdvance={() => mrChequeNoInputRef.current?.focus()}
-                        onRetreat={() => mrChequeBtnRef.current?.focus()}
                         onAddNew={(newBank) => {
                           handleAddBank(newBank);
                           setMrBankName(newBank);
@@ -11283,7 +10897,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
 
                       <div>
                         <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                          Cheque No:
+                          Default Cheque No:
                         </label>
                         <input
                           ref={mrChequeNoInputRef}
@@ -11294,9 +10908,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               mrPassDateInputRef.current?.focus();
-                            } else if (e.key === 'ArrowLeft') {
-                              e.preventDefault();
-                              mrBankInputRef.current?.focus();
                             }
                           }}
                           placeholder="e.g. CQ-908234"
@@ -11321,9 +10932,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                                   setMrPassDate(formatDateDDMMYY(mrPassDate) || mrPassDate);
                                 }
                                 document.getElementById('mr-save-submit-btn')?.focus();
-                              } else if (e.key === 'ArrowLeft') {
-                                e.preventDefault();
-                                mrChequeNoInputRef.current?.focus();
                               }
                             }}
                             onBlur={() => {
@@ -11393,9 +11001,6 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       handleSaveCollection();
-                    } else if (e.key === 'ArrowLeft' && mrPaymentType === 'cheque') {
-                      e.preventDefault();
-                      mrPassDateInputRef.current?.focus();
                     }
                   }}
                   className="px-5 py-2.5 bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-black rounded-xl shadow-[0_0_20px_rgba(34,211,238,0.3)] cursor-pointer flex items-center justify-center space-x-1.5 transition-all active:scale-95 shrink-0"
@@ -12836,6 +12441,9 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                                 <div className="flex flex-col">
                                   <div className="flex items-center space-x-2">
                                     <BankLogoBadge bankName={resolvedBank} size="md" />
+                                    <span className="font-extrabold text-white text-xs">
+                                      {resolvedBank}
+                                    </span>
                                     <span className={`inline-flex items-center ${isHo ? 'bg-amber-500/20 text-amber-200 border-amber-400/40' : 'bg-sky-500/20 text-sky-200 border-sky-400/35'} px-1.5 py-0.2 rounded text-[10px] font-black border font-mono`}>
                                       {shortTag}
                                     </span>
@@ -13103,7 +12711,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                       <BankLogoBadge bankName={entry.bankName} size="md" />
                       <div className="leading-tight">
                         <div className="text-[11px] font-extrabold text-white whitespace-nowrap">
-                          <span className="text-[10px] text-cyan-300 font-mono">({entry.count})</span>
+                          {entry.bankName} <span className="text-[10px] text-cyan-300 font-mono">({entry.count})</span>
                         </div>
                         <div className="text-[11px] font-mono font-black text-emerald-300">
                           ৳{entry.total.toLocaleString('en-IN')}
@@ -13359,7 +12967,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
           </div>
 
           {/* RECORDED BANK DEPOSITS TABLE */}
-          <div className="cyber-glass-card rounded-2xl overflow-x-hidden overflow-y-auto w-full relative max-h-[calc(100vh-18rem)] min-h-[10rem]">
+          <div className="cyber-glass-card rounded-2xl overflow-hidden w-full relative">
 
             {/* MOBILE CARDS VIEW (md:hidden) */}
             <div className="block md:hidden p-2.5 space-y-2.5 bg-[#071824]/60">
@@ -13393,17 +13001,9 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                           <div className="inline-flex items-center space-x-2 py-1 px-2 rounded-lg bg-[#061520] border border-cyan-500/30 font-mono text-[10px] font-black text-white select-none">
                             <BankLogoBadge bankName={isHo ? 'H/O' : (fullBank || shortTag)} size="md" />
                             <div className="flex flex-col leading-tight">
+                              <span className="font-extrabold text-white text-[10px] font-sans">{isHo ? 'Head Office' : fullBank}</span>
                               <span className="font-bold text-cyan-300 text-[9px]">{shortTag}</span>
                             </div>
-                          </div>
-                        </div>
-
-                        <div className="space-y-0.5 text-[11px] leading-tight">
-                          <div className="break-words text-white" title={fullBank}>
-                            <span className="font-semibold text-slate-400">Bank: </span>{fullBank}
-                          </div>
-                          <div className="break-words text-cyan-200" title={fullAccount}>
-                            <span className="font-semibold text-slate-400">Account: </span>{fullAccount}
                           </div>
                         </div>
 
@@ -13582,7 +13182,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                     {renderDepositSortHeader('Party Name', 'customer', 'left', 'min-w-[130px]')}
                     {renderDepositSortHeader('Address', 'address', 'left', 'w-24 whitespace-nowrap')}
                     {renderDepositSortHeader('Marketing Officer', 'officer', 'left', 'w-28 whitespace-nowrap')}
-                    {renderDepositSortHeader('Target Bank & Account', 'tag', 'left', 'min-w-[180px]')}
+                    {renderDepositSortHeader('Target Bank & Account', 'tag', 'left', 'w-36 whitespace-nowrap')}
                     {renderDepositSortHeader('Deposite Date', 'depositeDate', 'left', 'w-24 whitespace-nowrap')}
                     {renderDepositSortHeader('Amount (Tk)', 'amount', 'right', 'w-28 bg-[#0e2d42] text-cyan-200 whitespace-nowrap')}
                     {renderDepositSortHeader('Remarks', 'remarks', 'left', 'w-20 max-w-[80px]')}
@@ -13660,19 +13260,18 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                               );
                             })()}
                           </td>
-                          <td className="py-1 px-1.5 text-left">
+                          <td className="py-1 px-1.5 text-left whitespace-nowrap">
                             {(() => {
                               const isHo = isHoDeposit(dep);
                               const resolvedBank = isHo ? 'Head Office (H/O)' : (resolveFullBankName(dep.bankName || dep.targetBankName || dep.displayTag || dep.depositBankTag, bankList) || 'Pubali Bank PLC');
                               const resolvedAccount = isHo ? 'Head Office' : (resolveFullAccountName(dep.accountName || dep.depositBankTag || dep.accountShortTag || dep.displayTag, accountList) || 'Padma Enterprise');
                               const shortTag = isHo ? 'H/O' : getBankAndAccountShortTag(resolvedBank, resolvedAccount, dep.displayTag || dep.depositBankTag);
                               return (
-                                <div className="inline-flex items-center gap-2 py-1 px-2 rounded-lg bg-[#061520] border border-cyan-500/30 text-white select-none">
+                                <div className="inline-flex items-center space-x-2 py-1 px-2 rounded-lg bg-[#061520] border border-cyan-500/30 text-white select-none">
                                   <BankLogoBadge bankName={isHo ? 'H/O' : resolvedBank} size="md" />
-                                  <div className="min-w-0 max-w-[180px] space-y-0.5 leading-tight">
-                                    <span className="block font-mono font-bold text-cyan-300 text-[10px]">{shortTag}</span>
-                                    <span className="block break-words text-[10px] text-white" title={resolvedBank}>{resolvedBank}</span>
-                                    <span className="block break-words text-[10px] text-cyan-200" title={resolvedAccount}>A/C: {resolvedAccount}</span>
+                                  <div className="flex flex-col leading-tight">
+                                    <span className="font-extrabold text-white text-[11px]">{isHo ? 'Head Office' : resolvedBank}</span>
+                                    <span className="font-mono font-bold text-cyan-300 text-[10px]">{shortTag}</span>
                                   </div>
                                 </div>
                               );
@@ -14463,6 +14062,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                                   <div className="flex flex-col gap-0.5">
                                     <div className="font-bold text-cyan-200 flex items-center gap-1.5 flex-wrap">
                                       <BankLogoBadge bankName={col.bankName || 'Bank Cheque'} size="sm" />
+                                      <span>{col.bankName || 'Bank Cheque'}</span>
                                       {col.chequeNo && (
                                         <span className="font-mono text-[10px] bg-[#061520] text-cyan-200 px-1.5 py-0.5 rounded border border-cyan-500/30 font-bold">
                                           #{col.chequeNo}
@@ -14518,7 +14118,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                                           <div className="flex flex-col gap-0.5">
                                             <span className="inline-flex items-center space-x-1.5 text-cyan-200 bg-cyan-500/20 border border-cyan-400/35 px-2 py-0.5 rounded text-[10px] font-extrabold w-fit shadow-2xs">
                                               <BankLogoBadge bankName={bankTitle} size="sm" />
-                                              <span>Deposited to bank</span>
+                                              <span>Deposited to {bankTitle}</span>
                                             </span>
                                             {acctStr && (
                                               <span className="text-[10px] text-slate-300 font-mono">
@@ -14797,7 +14397,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                                   </td>
                                   <td className="p-2.5 font-mono text-[11px] text-cyan-200">
                                     <span className="font-bold">{col.chequeNo || '-'}</span>
-                                    {col.bankName && <BankLogoBadge bankName={col.bankName} size="sm" className="mt-1" />}
+                                    {col.bankName && <span className="block text-[10px] text-slate-400">{col.bankName}</span>}
                                   </td>
                                   <td className="p-2.5 text-right font-black text-cyan-200 font-mono text-xs">
                                     ৳{col.amount.toLocaleString('en-IN')}
@@ -16448,7 +16048,8 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                           {col.paymentType === 'cheque' ? (
                             <div className="space-y-0.5">
                               <div className="font-bold text-cyan-200 flex items-center space-x-1">
-                                <BankLogoBadge bankName={col.bankName || 'Bank N/A'} size="sm" />
+                                <Landmark className="w-3 h-3 text-cyan-300 inline" />
+                                <span>{col.bankName || 'Bank N/A'}</span>
                               </div>
                               <div className="text-slate-300 font-mono text-[10px]">
                                 CQ#: <span className="font-bold text-white">{col.chequeNo || 'N/A'}</span>
@@ -16785,7 +16386,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
           <div
             id="expense-statement-report-content"
             ref={reportPrintRef}
-            className={`expense-statement-sheet bg-white p-3 sm:p-8 rounded-lg shadow-xl border border-black text-black max-w-[780px] mx-auto space-y-4 font-sans print:shadow-none print:m-0 print:max-w-none ${
+            className={`expense-statement-sheet bg-white p-3 sm:p-8 rounded-lg shadow-xl border border-slate-300 text-black max-w-[780px] mx-auto space-y-4 font-sans print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none ${
               showReportPrintPreviewModal ? 'no-print print:hidden hidden' : ''
             }`}
           >
@@ -16829,7 +16430,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                 padding: 4mm !important;
                 background: #ffffff !important;
                 box-shadow: none !important;
-                border: 1px solid #000000 !important;
+                border: none !important;
                 overflow: visible !important;
                 max-height: none !important;
               }
@@ -16880,7 +16481,7 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
             <div className="p-2.5 sm:p-6 bg-[#061520]/80 overflow-auto max-h-[85vh] flex justify-start sm:justify-center print:p-0 print:max-h-none print:overflow-visible">
               <div
                 id="expense-statement-report-content-modal"
-                className="expense-statement-sheet bg-white p-3 sm:p-8 rounded-lg shadow-xl border border-black text-black max-w-[780px] w-full mx-auto font-sans print:shadow-none print:m-0 print:max-w-none"
+                className="expense-statement-sheet bg-white p-3 sm:p-8 rounded-lg shadow-xl border border-slate-300 text-black max-w-[780px] w-full mx-auto font-sans print:p-0 print:border-none print:shadow-none print:m-0 print:max-w-none"
               >
                 {renderExpenseReportSheet()}
               </div>
@@ -17794,9 +17395,9 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-400 font-bold">Cheque No & Bank:</span>
-                  <div className="inline-flex items-center gap-1 text-cyan-200 font-bold font-mono">
-                    #{chequeActionModal.collection.chequeNo || 'N/A'} <BankLogoBadge bankName={chequeActionModal.collection.bankName || 'Bank'} size="sm" />
-                  </div>
+                  <span className="text-cyan-200 font-bold font-mono">
+                    #{chequeActionModal.collection.chequeNo || 'N/A'} ({chequeActionModal.collection.bankName || 'Bank'})
+                  </span>
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <span className="text-slate-400 font-bold">Collection Date:</span>
@@ -17896,12 +17497,10 @@ export const ExpenseManager: React.FC<ExpenseManagerProps> = ({
           onAddBank={handleAddBank}
           onDeleteBank={handleDeleteBank}
           onEditBank={handleEditBank}
-          onEditBankShortCode={onEditBankShortCode}
           onResetBanks={handleResetBanks}
           onAddAccount={handleAddAccount}
           onDeleteAccount={handleDeleteAccount}
           onEditAccount={handleEditAccount}
-          onEditAccountShortCode={onEditAccountShortCode}
           onResetAccounts={handleResetAccounts}
           onClose={() => setShowBankManagerModal(false)}
         />

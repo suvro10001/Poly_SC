@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { ItemMatchResult } from '../utils/itemMatcher';
 import { Item, BillLineItem } from '../types';
 import { QuickAddItemModal } from './QuickAddItemModal';
-import { matchesItemSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, sortItemsCategorySerialWise, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import {
   CheckCircle2,
@@ -211,7 +211,9 @@ export const ImportConflictModal: React.FC<ImportConflictModalProps> = ({
     const q = catalogSearchText.trim();
     const matched = !q
       ? sortedCatalogItems
-      : sortedCatalogItems.filter((it) => matchesItemSearch(it, q));
+      : sortedCatalogItems.filter((it) =>
+          matchesFlexibleSearch(it.name, q, `${it.sizeSpec || ''} ${it.code || ''} ${it.category || ''}`)
+        );
     const orderedSlice = groupItemsByCategoryOrder(matched, categoryOrder).orderedItems.slice(0, 60);
     return groupItemsByCategoryOrder(orderedSlice, categoryOrder);
   }, [sortedCatalogItems, catalogSearchText, categoryOrder]);
@@ -380,7 +382,9 @@ export const ImportConflictModal: React.FC<ImportConflictModalProps> = ({
     const cleanQ = (queryText || '').trim();
     const matched = !cleanQ
       ? sortedCatalogItems
-      : sortedCatalogItems.filter((it) => matchesItemSearch(it, cleanQ));
+      : sortedCatalogItems.filter((it) =>
+          matchesFlexibleSearch(it.name, cleanQ, `${it.sizeSpec || ''} ${it.code || ''} ${it.category || ''}`)
+        );
     const orderedSlice = groupItemsByCategoryOrder(matched, categoryOrder).orderedItems.slice(0, cleanQ ? 25 : 15);
     return groupItemsByCategoryOrder(orderedSlice, categoryOrder);
   };

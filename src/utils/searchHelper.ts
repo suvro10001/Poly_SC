@@ -39,27 +39,11 @@ export function matchesFlexibleSearch(targetText: string, searchQuery: string, e
     return true;
   }
 
-  // Space-insensitive match (preserves dots so "1x1.0" matches "1 x 1.0" without matching "1 x 1.05")
-  const noSpaceQuery = rawQuery.replace(/\s+/g, '');
-  const noSpaceTarget = rawTarget.replace(/\s+/g, '');
-  const isPureDigitsOrDecimal = /^\d+(?:\.\d+)?$/.test(noSpaceQuery);
-  const hasDecimalInQuery = /\d\.\d/.test(noSpaceQuery);
-
-  if (!isPureDigitsOrDecimal && noSpaceQuery.length >= 2) {
-    if (/\.\d+$/.test(noSpaceQuery)) {
-      const escapedNoSpace = noSpaceQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`${escapedNoSpace}(?![0-9.])`, 'i').test(noSpaceTarget)) {
-        return true;
-      }
-    } else if (noSpaceTarget.includes(noSpaceQuery)) {
-      return true;
-    }
-  }
-
-  // Symbol-agnostic match: hyphens, slashes, asterisks, underscores, parentheses, etc.
+  // Symbol-agnostic match: spaces, -, /, *, _, parentheses, commas, etc. do not matter when searching items
   const strippedQuery = rawQuery.replace(/[^a-z0-9]/g, '');
   const strippedTarget = rawTarget.replace(/[^a-z0-9]/g, '');
-  if (!isPureDigitsOrDecimal && !hasDecimalInQuery && strippedQuery.length >= 2 && strippedTarget.includes(strippedQuery)) {
+  const isPureDigitsOrDecimal = /^\d+(?:\.\d+)?$/.test(rawQuery);
+  if (!isPureDigitsOrDecimal && strippedQuery.length >= 2 && strippedTarget.includes(strippedQuery)) {
     return true;
   }
 
@@ -552,84 +536,4 @@ export function groupItemsByCategoryOrder<
   return { groups, orderedItems };
 }
 
-/**
- * Checks whether a numeric item unit rate/price matches a search query.
- * Ignores spaces, commas, and currency markers (৳, Tk, BDT, /-).
- */
-export function matchesItemRateOrPrice(rate: unknown, searchQuery: string): boolean {
-  if (!searchQuery || !searchQuery.trim()) return false;
-  const numRate = typeof rate === 'number' ? rate : Number(String(rate ?? '').replace(/[\s,৳]/g, '').trim());
-  if (!Number.isFinite(numRate) || numRate <= 0) return false;
 
-  const normalizedQuery = String(searchQuery)
-    .toLowerCase()
-    .replace(/[\s,৳=]/g, '')
-    .replace(/\/-/g, '')
-    .replace(/(?:tk|bdt)+/gi, '')
-    .replace(/\.$/, '')
-    .trim();
-
-  if (!/^\d+(?:\.\d+)?$/.test(normalizedQuery)) return false;
-
-  const queryNum = Number(normalizedQuery);
-  if (Number.isFinite(queryNum) && Math.abs(numRate - queryNum) < 0.01) {
-    return true;
-  }
-
-  // Allow partial prefix/substring match when searching 3+ digits (e.g. "3 31" -> 3318, "3318.5" -> 3318.50)
-  if (normalizedQuery.length >= 3) {
-    const intRateStr = String(Math.round(numRate));
-    const decRateStr = String(numRate);
-    const fixedRateStr = numRate.toFixed(2);
-    if (
-      intRateStr.includes(normalizedQuery) ||
-      decRateStr.includes(normalizedQuery) ||
-      fixedRateStr.includes(normalizedQuery)
-    ) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Matches an item/line object by either name/specs (space-insensitive via matchesFlexibleSearch)
- * OR unit price/rate (space- and comma-insensitive via matchesItemRateOrPrice).
- */
-export function matchesItemSearch(item: any, searchQuery: string, extraContext?: string): boolean {
-  if (!searchQuery || !searchQuery.trim()) return true;
-  if (!item) return false;
-
-  const primaryText = [
-    item.name,
-    item.itemDescription,
-    item.itemName,
-    item.sizeSpec,
-    item.specifications,
-    item.category,
-    item.brand,
-    item.description,
-    item.sourceLabel
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  const extra = [
-    item.code,
-    item.itemCode,
-    item.unit,
-    item.remarks,
-    extraContext
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  if (matchesFlexibleSearch(primaryText, searchQuery, extra)) {
-    return true;
-  }
-
-  return [item.rate, item.unitPrice, item.price, item.mrp, item.avgRate].some((r) =>
-    matchesItemRateOrPrice(r, searchQuery)
-  );
-}

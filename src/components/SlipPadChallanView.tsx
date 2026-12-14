@@ -3,7 +3,7 @@ import { DeliveryChallan, CompanyDetails, Party, Item, Salesperson, ChallanLineI
 import { formatDateDDMMYY } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
 import { getUserBranch } from '../utils/branchAccess';
-import { matchesItemSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
+import { matchesFlexibleSearch, groupItemsByCategoryOrder } from '../utils/searchHelper';
 import { getAllCategories } from '../utils/categoryHelper';
 import {
   Printer,
@@ -408,23 +408,9 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
   const [partySearchQuery, setPartySearchQuery] = useState('');
   const [partyHighlightIdx, setPartyHighlightIdx] = useState(0);
   const partyContainerRef = useRef<HTMLDivElement>(null);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
 
   const [activeItemDropdownIdx, setActiveItemDropdownIdx] = useState<number | null>(null);
   const [itemHighlightIdx, setItemHighlightIdx] = useState(0);
-  const itemDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showPartyDropdown || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-slip-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, showPartyDropdown]);
-
-  useEffect(() => {
-    if (activeItemDropdownIdx === null || !itemDropdownRef.current) return;
-    const el = itemDropdownRef.current.querySelector('[data-slip-item-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [itemHighlightIdx, activeItemDropdownIdx]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -1119,11 +1105,8 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
 
                   {/* Top Metadata Field English Labels & Dotted Guides */}
                   <div className="relative w-full px-4 pt-2 text-slate-900 text-xs font-medium">
-                    {/* Top Row: Delivery Challan Title (Left) & Date: (Right) */}
-                    <div className="flex justify-between items-center h-6">
-                      <span className="inline-block bg-white text-black border border-black px-2.5 py-0.5 rounded text-[10px] font-black tracking-widest uppercase preprinted-static-label delivery-challan-badge">
-                        DELIVERY CHALLAN
-                      </span>
+                    {/* Top Row: Date: (Right) */}
+                    <div className="flex justify-end items-center h-6">
                       <div className="flex items-center space-x-1">
                         <span className="font-bold text-slate-900 text-xs whitespace-nowrap preprinted-static-label">Date:</span>
                         <span className="inline-block w-28 border-b border-dotted border-slate-600"></span>
@@ -1300,26 +1283,15 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    if (!showPartyDropdown) {
-                      setShowPartyDropdown(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                    }
+                    setShowPartyDropdown(true);
+                    setPartyHighlightIdx((prev) => Math.min(prev + 1, Math.max(0, filteredParties.length - 1)));
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    if (!showPartyDropdown) {
-                      setShowPartyDropdown(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                    }
+                    setShowPartyDropdown(true);
+                    setPartyHighlightIdx((prev) => Math.max(prev - 1, 0));
                   } else if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
                     if (showPartyDropdown && filteredParties.length > 0) {
+                      e.preventDefault();
                       const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
                       if (chosen) handleSelectParty(chosen);
                     } else {
@@ -1377,10 +1349,7 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
 
               {/* Party Search Dropdown */}
               {showPartyDropdown && (
-                <div
-                  ref={partyDropdownRef}
-                  className="absolute left-0 top-full mt-1 w-80 max-h-60 overflow-y-auto bg-white border-2 border-indigo-600 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print animate-in fade-in slide-in-from-top-2"
-                >
+                <div className="absolute left-0 top-full mt-1 w-80 max-h-60 overflow-y-auto bg-white border-2 border-indigo-600 rounded-xl shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print animate-in fade-in slide-in-from-top-2">
                   <div className="p-2 bg-slate-900 text-white font-bold text-[10px] flex justify-between items-center sticky top-0 z-10">
                     <div className="flex items-center space-x-1">
                       <Search className="w-3 h-3 text-amber-400" />
@@ -1406,32 +1375,6 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                           setPartySearchQuery(e.target.value);
                           setPartyHighlightIdx(0);
                         }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                            }
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                            }
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (filteredParties.length > 0) {
-                              const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
-                              if (chosen) handleSelectParty(chosen);
-                            }
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setShowPartyDropdown(false);
-                            (document.getElementById('slip-pad-party-input') as HTMLInputElement | null)?.focus();
-                          }
-                        }}
                         placeholder="Type to filter parties by name, address, phone..."
                         className="w-full pl-7 pr-6 py-1 text-[10px] bg-white border border-slate-300 rounded font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                         autoFocus
@@ -1439,10 +1382,7 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                       {partySearchQuery && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setPartySearchQuery('');
-                            setPartyHighlightIdx(0);
-                          }}
+                          onClick={() => setPartySearchQuery('')}
                           className="absolute right-1.5 top-1.5 text-slate-400 hover:text-slate-700 text-xs"
                         >
                           ✕
@@ -1459,7 +1399,6 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                     filteredParties.map((p, idx) => (
                       <div
                         key={p.id ? `${p.id}-${idx}` : `party-${idx}`}
-                        data-slip-party-highlighted={partyHighlightIdx === idx ? 'true' : 'false'}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           handleSelectParty(p);
@@ -1574,7 +1513,8 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
             const matchedRawItems = items.filter((i) => {
               if (i.isActive === false) return false;
               if (!queryDesc) return true;
-              return matchesItemSearch(i, queryDesc);
+              const fullText = `${i.name} ${i.category || ''} ${i.sizeSpec || ''} ${i.brand || ''}`.trim();
+              return matchesFlexibleSearch(fullText, queryDesc, i.code || '');
             });
             const orderedMatched = groupItemsByCategoryOrder(matchedRawItems, categoryOrder).orderedItems.slice(0, 80);
             const groupedFilteredItems = groupItemsByCategoryOrder(orderedMatched, categoryOrder);
@@ -1865,27 +1805,18 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'ArrowDown') {
                               e.preventDefault();
-                              e.stopPropagation();
-                              if (activeItemDropdownIdx !== rIdx) {
-                                setActiveItemDropdownIdx(rIdx);
-                                setItemHighlightIdx(0);
-                              } else if (filteredItems.length > 0) {
-                                setItemHighlightIdx((prev) => (prev + 1) % filteredItems.length);
-                              }
+                              setActiveItemDropdownIdx(rIdx);
+                              setItemHighlightIdx((prev) => (prev + 1) % Math.max(1, filteredItems.length));
                             } else if (e.key === 'ArrowUp') {
                               e.preventDefault();
-                              e.stopPropagation();
-                              if (activeItemDropdownIdx !== rIdx) {
-                                setActiveItemDropdownIdx(rIdx);
-                                setItemHighlightIdx(0);
-                              } else if (filteredItems.length > 0) {
-                                setItemHighlightIdx((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
-                              }
+                              setActiveItemDropdownIdx(rIdx);
+                              setItemHighlightIdx((prev) => (prev - 1 + filteredItems.length) % Math.max(1, filteredItems.length));
                             } else if (e.key === 'Enter') {
                               e.preventDefault();
-                              e.stopPropagation();
-                              if (activeItemDropdownIdx === rIdx && filteredItems.length > 0) {
-                                const chosen = filteredItems[itemHighlightIdx] || filteredItems[0];
+                              if (filteredItems.length > 0) {
+                                const chosen = (activeItemDropdownIdx === rIdx && itemHighlightIdx >= 0 && itemHighlightIdx < filteredItems.length)
+                                  ? filteredItems[itemHighlightIdx]
+                                  : filteredItems[0];
                                 handleSelectItem(rIdx, chosen);
                               } else {
                                 const qtyInput = document.getElementById(`slip-challan-qty-${rIdx}`) as HTMLInputElement | null;
@@ -1929,10 +1860,7 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
 
                       {/* Autocomplete Dropdown */}
                       {activeItemDropdownIdx === rIdx && (
-                        <div
-                          ref={itemDropdownRef}
-                          className="absolute left-0 top-full mt-0.5 w-64 max-h-48 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                        >
+                        <div className="absolute left-0 top-full mt-0.5 w-64 max-h-48 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
                           <div className="p-1 bg-slate-900 text-white font-bold text-[9px] flex justify-between items-center sticky top-0 z-10">
                             <span>Items ({filteredItems.length})</span>
                             <button
@@ -1954,7 +1882,6 @@ export const SlipPadChallanView: React.FC<SlipPadChallanViewProps> = ({
                                 {grp.items.map(({ item, flatIndex: itIdx }) => (
                                   <div
                                     key={item.id}
-                                    data-slip-item-highlighted={itemHighlightIdx === itIdx ? 'true' : 'false'}
                                     onMouseDown={(e) => {
                                       e.preventDefault();
                                       handleSelectItem(rIdx, item);

@@ -70,13 +70,6 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
   const printRef = useRef<HTMLDivElement>(null);
   const fromInputRef = useRef<HTMLInputElement>(null);
   const toInputRef = useRef<HTMLInputElement>(null);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isPartyDropdownOpen || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-ledger-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, isPartyDropdownOpen]);
 
   const effectiveBranches = branches && branches.length > 0 ? branches : defaultBranches;
   const currentBranchObj = useMemo(() => {
@@ -475,27 +468,16 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    if (!isPartyDropdownOpen) {
-                      setIsPartyDropdownOpen(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                    }
+                    setIsPartyDropdownOpen(true);
+                    setPartyHighlightIdx((prev) => Math.min(prev + 1, filteredParties.length - 1));
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    if (!isPartyDropdownOpen) {
-                      setIsPartyDropdownOpen(true);
-                      setPartyHighlightIdx(0);
-                    } else if (filteredParties.length > 0) {
-                      setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                    }
+                    setIsPartyDropdownOpen(true);
+                    setPartyHighlightIdx((prev) => Math.max(0, prev - 1));
                   } else if (e.key === 'Enter') {
                     e.preventDefault();
-                    e.stopPropagation();
-                    const sel = filteredParties[partyHighlightIdx] || filteredParties[0];
-                    if (isPartyDropdownOpen && sel) {
+                    if (filteredParties[partyHighlightIdx]) {
+                      const sel = filteredParties[partyHighlightIdx];
                       setChosenPartyId(sel.id);
                       setSelectedPartyName(sel.name);
                       setPartySearchQuery('');
@@ -542,10 +524,7 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
 
             {/* Dropdown Options */}
             {isPartyDropdownOpen && (
-              <div
-                ref={partyDropdownRef}
-                className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.7)] z-50 text-xs divide-y divide-cyan-500/15"
-              >
+              <div className="absolute left-0 right-0 top-full mt-1 max-h-60 overflow-y-auto bg-[#091e2c]/95 backdrop-blur-2xl border border-cyan-400/35 rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.7)] z-50 text-xs divide-y divide-cyan-500/15">
                 <div className="p-2 bg-[#0c2638] font-bold text-[10px] text-cyan-200 uppercase flex justify-between items-center sticky top-0 z-10 border-b border-cyan-500/25">
                   <span>Customer Search ({filteredParties.length} found)</span>
                   <button
@@ -566,7 +545,6 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                       <button
                         key={p.id ? `${p.id}-${idx}` : `party-${idx}`}
                         type="button"
-                        data-ledger-party-highlighted={isHighlighted ? 'true' : 'false'}
                         onClick={() => {
                           setChosenPartyId(p.id);
                           setSelectedPartyName(p.name);
@@ -577,10 +555,8 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                         onMouseEnter={() => setPartyHighlightIdx(idx)}
                         className={`w-full text-left p-2.5 flex items-center justify-between cursor-pointer transition-colors ${
                           isSelected
-                            ? (isHighlighted
-                                ? 'bg-emerald-500/30 text-emerald-100 font-extrabold border-l-4 border-cyan-400 ring-1 ring-inset ring-cyan-400/50'
-                                : 'bg-emerald-500/20 text-emerald-200 font-extrabold border-l-4 border-emerald-400')
-                            : (isHighlighted ? 'bg-cyan-500/20 text-white font-bold border-l-4 border-cyan-400' : 'hover:bg-cyan-500/10 text-slate-200')
+                            ? 'bg-emerald-500/20 text-emerald-200 font-extrabold border-l-4 border-emerald-400'
+                            : (isHighlighted ? 'bg-cyan-500/15 text-white font-bold' : 'hover:bg-cyan-500/10 text-slate-200')
                         }`}
                       >
                         <div>

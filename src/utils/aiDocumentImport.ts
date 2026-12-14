@@ -6,7 +6,6 @@ export interface ParsedDocumentResult {
   address?: string;
   phone?: string;
   date?: string;
-  orderDate?: string;
   challanDate?: string;
   billNo?: string;
   challanNo?: string;
@@ -14,8 +13,6 @@ export interface ParsedDocumentResult {
   reqNo?: string;
   refNo?: string;
   salesmanCode?: string;
-  salespersonName?: string;
-  totalCoils?: number;
   carNumber?: string;
   vehicleNo?: string;
   driverName?: string;
@@ -94,7 +91,7 @@ export async function parseDocumentWithAI(
     mimeType = 'application/pdf';
   } else {
     const rawDataUrl = await readFileAsDataUrl(file);
-    const compressedDataUrl = await compressImageIfNeeded(rawDataUrl, 1500, 1500, 0.85);
+    const compressedDataUrl = await compressImageIfNeeded(rawDataUrl, 1800, 1800, 0.88);
     base64Data = compressedDataUrl.includes(',') ? compressedDataUrl.split(',')[1] : compressedDataUrl;
     if (compressedDataUrl.startsWith('data:image/png')) {
       mimeType = 'image/png';
@@ -123,30 +120,27 @@ export async function parseDocumentWithAI(
   }
 
   // Send compact catalog summary so payload stays fast even with 500+ items
-  const compactItems = (options.knownItems || []).slice(0, 350).map((it: any) => ({
+  const compactItems = (options.knownItems || []).slice(0, 500).map((it: any) => ({
     id: it?.id || '',
     code: it?.code || '',
     name: it?.name || it?.itemDescription || '',
     sizeSpec: it?.sizeSpec || '',
+    category: it?.category || '',
     unit: it?.unit || 'Coils',
     rate: Number(it?.rate) || 0
   }));
 
-  const compactParties = (options.knownParties || []).slice(0, 180).map((p: any) => ({
+  const compactParties = (options.knownParties || []).slice(0, 250).map((p: any) => ({
     name: typeof p === 'string' ? p : p?.name || '',
     address: p?.address || '',
     phone: p?.phone || '',
     salesmanCode: p?.salesmanCode || ''
   }));
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45000);
-
   try {
     const response = await fetch('/api/parse-bill', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
       body: JSON.stringify({
         fileData: base64Data,
         mimeType,
@@ -157,7 +151,6 @@ export async function parseDocumentWithAI(
         knownItems: compactItems
       })
     });
-    clearTimeout(timeoutId);
 
     const resData = await response.json();
     if (resData?.success && resData?.data && Array.isArray(resData.data.lines) && resData.data.lines.length > 0) {

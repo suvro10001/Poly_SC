@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { DeliveryChallan, CompanyDetails, Item, Party, Salesperson, ChallanLineItem, BranchLocation } from '../types';
 import { formatDateDDMMYY, parseDateToISO } from '../utils/dateUtils';
 import { convertToTakaWords } from '../utils/numberToWords';
-import { getBranchAddressDetails, isMarketingOfficer } from '../utils/branchAccess';
+import { getBranchAddressDetails } from '../utils/branchAccess';
 import { Printer, RotateCcw, Check, Plus, Trash2, Calendar, ChevronDown, Layers, FileSpreadsheet } from 'lucide-react';
 
 interface ChallanPadEditableViewProps {
@@ -152,20 +152,6 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
   const discountPercentInputRef = useRef<HTMLInputElement>(null);
   const discountAmountInputRef = useRef<HTMLInputElement>(null);
   const advanceAmountInputRef = useRef<HTMLInputElement>(null);
-  const partyDropdownRef = useRef<HTMLDivElement>(null);
-  const itemDropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!showPartyDropdown || !partyDropdownRef.current) return;
-    const el = partyDropdownRef.current.querySelector('[data-pad-party-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [partyHighlightIdx, showPartyDropdown]);
-
-  useEffect(() => {
-    if (activeItemDropdownIdx === null || !itemDropdownRef.current) return;
-    const el = itemDropdownRef.current.querySelector('[data-pad-item-highlighted="true"]') as HTMLElement | null;
-    if (el) el.scrollIntoView({ block: 'nearest' });
-  }, [itemHighlightIdx, activeItemDropdownIdx]);
 
   // Calculations
   const grossAmount = formLines.reduce((sum, line) => sum + (line.amount || 0), 0);
@@ -311,15 +297,8 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
           .bill-paper-dimensions {
             width: 7.2in !important;
             max-width: 7.2in !important;
-            min-height: 0 !important;
-            height: auto !important;
-            max-height: 9.85in !important;
-            overflow: hidden !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-            page-break-after: avoid !important;
-            break-after: avoid !important;
-            padding: 0 0.24in 0.14in 0.24in !important;
+            min-height: 10in !important;
+            padding: 0 0.28in 0.28in 0.28in !important;
             box-shadow: none !important;
             border: none !important;
             transform: none !important;
@@ -332,7 +311,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
       {/* Interactive Editable Document Pad Paper (Matching Bill Invoice View Exactly) */}
       <div className="print-preview-canvas-container bg-[#040f17]/70 border border-cyan-500/20 p-2.5 sm:p-6 rounded-2xl flex justify-start sm:justify-center items-start overflow-auto">
         <div
-          className="bill-paper-dimensions challan-print-sheet bg-white text-black shadow-2xl border border-slate-300 relative select-none origin-top transition-transform duration-100 flex flex-col justify-between overflow-visible flex-shrink-0 font-sans"
+          className="bill-paper-dimensions bg-white text-black shadow-2xl border border-slate-300 relative select-none origin-top transition-transform duration-100 flex flex-col justify-between overflow-visible flex-shrink-0 font-sans"
           style={{
             width: '7.2in',
             maxWidth: '7.2in',
@@ -342,13 +321,12 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
           }}
         >
           <div className="relative z-10 space-y-1">
-            {/* Header: Top 1.5" strictly reserved for Company Name & Logo in plain/print */}
+            {/* Header: Top 1.5" strictly reserved for Company Name & Logo */}
             <div className="text-center pb-0 space-y-0 text-black font-sans leading-tight pt-0">
               <div
+                style={{ height: '1.5in', minHeight: '1.5in' }}
                 className={`flex items-center justify-center space-x-2 ${
-                  padHeaderMode !== 'plain'
-                    ? 'h-3 min-h-0 print:h-[1.5in] print:min-h-[1.5in] hide-on-preprinted-pad invisible opacity-0'
-                    : 'h-[1.5in] min-h-[1.5in]'
+                  padHeaderMode !== 'plain' ? 'hide-on-preprinted-pad invisible opacity-0' : ''
                 }`}
               >
                 <div className="relative w-8 h-8 sm:w-10 sm:h-10 flex-shrink-0">
@@ -394,7 +372,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
 
               {/* Delivery Challan Badge */}
               <div className="pt-1 pb-0.5">
-                <span className="delivery-challan-badge challan-badge inline-block bg-white text-black border-2 border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
+                <span className="inline-block bg-slate-900 text-white border border-black px-4 py-0.5 rounded text-xs font-black tracking-widest uppercase">
                   DELIVERY CHALLAN
                 </span>
               </div>
@@ -415,10 +393,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                       ref={partyInputRef}
                       type="text"
                       value={partyName}
-                      onFocus={() => {
-                        setShowPartyDropdown(true);
-                        setPartyHighlightIdx(0);
-                      }}
+                      onFocus={() => setShowPartyDropdown(true)}
                       onChange={(e) => {
                         setPartyName(e.target.value);
                         setShowPartyDropdown(true);
@@ -427,29 +402,17 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev + 1) % filteredParties.length);
-                          }
+                          setShowPartyDropdown(true);
+                          setPartyHighlightIdx((prev) => Math.min(prev + 1, filteredParties.length - 1));
                         } else if (e.key === 'ArrowUp') {
                           e.preventDefault();
-                          e.stopPropagation();
-                          if (!showPartyDropdown) {
-                            setShowPartyDropdown(true);
-                            setPartyHighlightIdx(0);
-                          } else if (filteredParties.length > 0) {
-                            setPartyHighlightIdx((prev) => (prev - 1 + filteredParties.length) % filteredParties.length);
-                          }
+                          setPartyHighlightIdx((prev) => Math.max(prev - 1, 0));
                         } else if (e.key === 'Enter') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (showPartyDropdown && filteredParties.length > 0) {
-                            const chosen = filteredParties[partyHighlightIdx] || filteredParties[0];
-                            handleSelectParty(chosen);
+                          if (showPartyDropdown && filteredParties[partyHighlightIdx]) {
+                            e.preventDefault();
+                            handleSelectParty(filteredParties[partyHighlightIdx]);
                           } else {
+                            e.preventDefault();
                             setShowPartyDropdown(false);
                             setTimeout(() => {
                               dateInputRef.current?.focus();
@@ -472,10 +435,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                     </div>
 
                     {showPartyDropdown && (
-                      <div
-                        ref={partyDropdownRef}
-                        className="absolute left-0 top-full mt-1 w-80 sm:w-96 max-w-[calc(100vw-2rem)] max-h-60 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                      >
+                      <div className="absolute left-0 top-full mt-1 w-80 sm:w-96 max-w-[calc(100vw-2rem)] max-h-60 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
                         <div className="p-2 bg-slate-100 font-bold text-[10px] text-slate-600 uppercase flex justify-between items-center sticky top-0 z-10 border-b border-slate-200">
                           <span>Party Search ({filteredParties.length})</span>
                           <button
@@ -495,7 +455,6 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                               <button
                                 key={p.id}
                                 type="button"
-                                data-pad-party-highlighted={isSelected ? 'true' : 'false'}
                                 onClick={() => handleSelectParty(p)}
                                 onMouseEnter={() => setPartyHighlightIdx(idx)}
                                 className={`w-full text-left p-2 transition-colors cursor-pointer flex justify-between items-center gap-2 ${
@@ -705,7 +664,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                       className="w-full bg-transparent text-black font-semibold focus:outline-none no-print cursor-pointer"
                     >
                       <option value="">-- None --</option>
-                      {salespersons.filter(isMarketingOfficer).map((s) => (
+                      {salespersons.map((s) => (
                         <option key={s.id} value={s.code}>
                           {s.code} - {s.name}
                         </option>
@@ -759,7 +718,6 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                       const fullText = `${i.name} ${i.category || ''} ${i.sizeSpec || ''} ${i.brand || ''}`.toLowerCase();
                       return queryTokens.every((token) => fullText.includes(token));
                     });
-                    const visibleItems = filteredItems.slice(0, 30);
 
                     return (
                       <tr key={line.id || idx} className="font-semibold text-black min-h-[24px] group">
@@ -786,27 +744,16 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === 'ArrowDown') {
                                 e.preventDefault();
-                                e.stopPropagation();
-                                if (activeItemDropdownIdx !== idx) {
-                                  setActiveItemDropdownIdx(idx);
-                                  setItemHighlightIdx(0);
-                                } else if (visibleItems.length > 0) {
-                                  setItemHighlightIdx((prev) => (prev + 1) % visibleItems.length);
-                                }
+                                setActiveItemDropdownIdx(idx);
+                                setItemHighlightIdx((prev) => (prev + 1) % Math.max(1, filteredItems.length));
                               } else if (e.key === 'ArrowUp') {
                                 e.preventDefault();
-                                e.stopPropagation();
-                                if (activeItemDropdownIdx !== idx) {
-                                  setActiveItemDropdownIdx(idx);
-                                  setItemHighlightIdx(0);
-                                } else if (visibleItems.length > 0) {
-                                  setItemHighlightIdx((prev) => (prev - 1 + visibleItems.length) % visibleItems.length);
-                                }
+                                setActiveItemDropdownIdx(idx);
+                                setItemHighlightIdx((prev) => (prev - 1 + filteredItems.length) % Math.max(1, filteredItems.length));
                               } else if (e.key === 'Enter') {
                                 e.preventDefault();
-                                e.stopPropagation();
-                                if (activeItemDropdownIdx === idx && visibleItems.length > 0) {
-                                  const chosen = visibleItems[itemHighlightIdx] || visibleItems[0];
+                                if (activeItemDropdownIdx === idx && filteredItems.length > 0) {
+                                  const chosen = filteredItems[itemHighlightIdx] || filteredItems[0];
                                   handleSelectItem(idx, chosen);
                                 } else if (!line.itemDescription.trim()) {
                                   if (discountPercentInputRef.current) {
@@ -833,12 +780,9 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
 
                           {/* Dynamic Item Autocomplete Dropdown */}
                           {activeItemDropdownIdx === idx && (
-                            <div
-                              ref={itemDropdownRef}
-                              className="absolute left-0 top-full mt-0.5 w-[340px] sm:w-[440px] max-w-[calc(100vw-2rem)] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print"
-                            >
+                            <div className="absolute left-0 top-full mt-0.5 w-[340px] sm:w-[440px] max-w-[calc(100vw-2rem)] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-lg shadow-2xl z-50 text-left font-sans text-xs divide-y divide-slate-100 no-print">
                               <div className="p-1.5 bg-slate-900 text-white font-bold text-[10px] flex justify-between items-center sticky top-0 z-10">
-                                <span>Select Item ({visibleItems.length}{filteredItems.length > 30 ? ` of ${filteredItems.length}` : ''})</span>
+                                <span>Select Item ({filteredItems.length})</span>
                                 <button
                                   type="button"
                                   onClick={() => setActiveItemDropdownIdx(null)}
@@ -847,15 +791,14 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
                                   ✕
                                 </button>
                               </div>
-                              {visibleItems.length === 0 ? (
+                              {filteredItems.length === 0 ? (
                                 <div className="p-2 text-slate-400 text-center italic">No item matched.</div>
                               ) : (
-                                visibleItems.map((item, itIdx) => {
+                                filteredItems.slice(0, 30).map((item, itIdx) => {
                                   const isSel = itemHighlightIdx === itIdx;
                                   return (
                                     <div
                                       key={item.id}
-                                      data-pad-item-highlighted={isSel ? 'true' : 'false'}
                                       onMouseDown={(e) => {
                                         e.preventDefault();
                                         handleSelectItem(idx, item);
@@ -1154,7 +1097,7 @@ export const ChallanPadEditableView: React.FC<ChallanPadEditableViewProps> = ({
 
             {/* Clearance space before Signatures: min 5 lines normally, 3 lines when many items */}
             <div
-              className={`bill-clearance-spacer ${
+              className={`${
                 formLines.filter((l) => l.itemDescription?.trim() || Number(l.coilQty) > 0).length >= 10
                   ? 'min-h-[42px] h-[42px]'
                   : 'min-h-[75px] h-[75px]'
