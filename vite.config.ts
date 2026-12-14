@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const ALLOWED_HOSTS = ['polycables.store', 'www.polycables.store', 'poly.shannonit.org'];
+
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
@@ -34,6 +36,10 @@ export default defineConfig(() => {
       // HMR and WebSocket server are disabled in AI Studio preview environment
       hmr: false,
       ws: false as const,
+      allowedHosts: ALLOWED_HOSTS,
+    },
+    preview: {
+      allowedHosts: ALLOWED_HOSTS,
     },
   };
 });
